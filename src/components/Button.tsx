@@ -1,0 +1,69 @@
+import { ActivityIndicator, StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
+
+import { Focusable } from './Focusable';
+import { colors } from '@/theme';
+
+type Variant = 'primary' | 'secondary' | 'danger' | 'ghost';
+
+export interface ButtonProps {
+  label: string;
+  onPress: () => void;
+  variant?: Variant;
+  disabled?: boolean;
+  loading?: boolean;
+  hasTVPreferredFocus?: boolean;
+  style?: StyleProp<ViewStyle>;
+  /** Focus D-Pad / clavier reçu. */
+  onFocus?: () => void;
+}
+
+const BACKGROUNDS: Record<Variant, string> = {
+  primary: colors.primary,
+  secondary: colors.surfaceAlt,
+  danger: colors.danger,
+  ghost: 'transparent',
+};
+
+export function Button({
+  label,
+  onPress,
+  variant = 'primary',
+  disabled,
+  loading,
+  hasTVPreferredFocus,
+  style,
+  onFocus,
+}: ButtonProps) {
+  return (
+    <Focusable
+      onPress={onPress}
+      disabled={disabled || loading}
+      hasTVPreferredFocus={hasTVPreferredFocus}
+      onFocus={onFocus ? () => onFocus() : undefined}
+      accessibilityLabel={label}
+      style={[styles.button, { backgroundColor: BACKGROUNDS[variant] }, style]}
+    >
+      {loading ? (
+        <ActivityIndicator color={colors.text} />
+      ) : (
+        <Text style={styles.label}>{label}</Text>
+      )}
+    </Focusable>
+  );
+}
+
+const styles = StyleSheet.create({
+  button: {
+    minHeight: 48,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  label: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+});

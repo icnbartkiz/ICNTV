@@ -1,0 +1,104 @@
+import { useRef, useState, type ReactNode } from 'react';
+import {
+  Animated,
+  Pressable,
+  StyleSheet,
+  type PressableProps,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
+
+import { colors } from '@/theme';
+
+export interface FocusState {
+  focused: boolean;
+  pressed: boolean;
+}
+
+export interface FocusableProps extends Omit<PressableProps, 'style' | 'children'> {
+  style?: StyleProp<ViewStyle>;
+  /** Style ajouté quand l'élément a le focus D-Pad / clavier. */
+  focusedStyle?: StyleProp<ViewStyle>;
+  /** Zoom au focus (1 = aucun). */
+  focusScale?: number;
+  children: ReactNode | ((state: FocusState) => ReactNode);
+}
+
+/**
+ * Brique de base de toute l'UI : élément pressable au doigt et focusable à la
+ * télécommande (bordure lumineuse + zoom). Les événements de focus ne se
+ * produisent qu'avec un D-Pad ou un clavier, donc aucun effet en tactile.
+ */
+export function Focusable({
+  style,
+  focusedStyle,
+  focusScale = 1.05,
+  children,
+  onFocus,
+  onBlur,
+  disabled,
+  ...pressableProps
+}: FocusableProps) {
+  const [focused, setFocused] = useState(false);
+  const scale = useRef(new Animated.Value(1)).current;
+
+  const animate = (toValue: number) =>
+    Animated.spring(scale, { toValue, friction: 7, tension: 140, useNativeDriver: true }).start();
+
+  return (
+    <Pressable
+      focusable={!disabled}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!disabled }}
+      {...pressableProps}
+      onFocus={(e) => {
+        setFocused(true);
+        animate(focusScale);
+        onFocus?.(e);
+      }}
+      onBlur={(e) => {
+        setFocused(false);
+        animate(1);
+        onBlur?.(e);
+      }}
+    >
+      {({ pressed }) => (
+        <Animated.View
+          style={[
+            styles.base,
+            style,
+            { transform: [{ scale }] },
+            focused && styles.focused,
+            focused && focusedStyle,
+            pressed && styles.pressed,
+            disabled && styles.disabled,
+          ]}
+        >
+          {typeof children === 'function' ? children({ focused, pressed }) : children}
+        </Animated.View>
+      )}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  base: {
+    borderWidth: 2,
+    borderColor: 'transparent',
+  },
+  focused: {
+    borderColor: colors.focus,
+    shadowColor: colors.focus,
+    shadowOpacity: 0.8,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 10,
+  },
+  pressed: {
+    opacity: 0.8,
+  },
+  disabled: {
+    opacity: 0.4,
+  },
+});

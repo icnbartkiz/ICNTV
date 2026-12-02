@@ -1,0 +1,53 @@
+import type { ReactNode } from 'react';
+import { ScrollView, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { useDeviceType } from '@/hooks/useDeviceType';
+import { colors } from '@/theme';
+
+interface ScreenProps {
+  children: ReactNode;
+  /** Contenu défilant (formulaires). Désactiver pour les écrans à FlatList. */
+  scroll?: boolean;
+  contentStyle?: StyleProp<ViewStyle>;
+}
+
+/** Conteneur d'écran : fond, safe area et marges overscan sur TV. */
+export function Screen({ children, scroll = false, contentStyle }: ScreenProps) {
+  const { isTV } = useDeviceType();
+  const padding = isTV ? styles.paddingTV : styles.paddingMobile;
+
+  return (
+    <SafeAreaView style={styles.root} edges={['bottom', 'left', 'right']}>
+      {scroll ? (
+        <ScrollView
+          contentContainerStyle={[padding, styles.scrollContent, contentStyle]}
+          keyboardShouldPersistTaps="handled"
+        >
+          {children}
+        </ScrollView>
+      ) : (
+        <View style={[styles.root, padding, contentStyle]}>{children}</View>
+      )}
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  scrollContent: {
+    gap: 16,
+  },
+  paddingMobile: {
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+  },
+  paddingTV: {
+    // ~5 % de marge pour l'overscan des téléviseurs
+    paddingHorizontal: 64,
+    paddingVertical: 32,
+  },
+});

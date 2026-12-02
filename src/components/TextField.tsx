@@ -1,0 +1,70 @@
+import { useState } from 'react';
+import { StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
+
+import { colors } from '@/theme';
+
+export interface TextFieldProps extends TextInputProps {
+  label: string;
+  error?: string;
+}
+
+/** Champ texte avec libellé et bordure de focus (D-Pad ou tactile). */
+export function TextField({ label, error, style, onFocus, onBlur, ...props }: TextFieldProps) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <View style={styles.wrapper}>
+      <Text style={styles.label}>{label}</Text>
+      <TextInput
+        placeholderTextColor={colors.textMuted}
+        autoCorrect={false}
+        {...props}
+        onFocus={(e) => {
+          setFocused(true);
+          onFocus?.(e);
+        }}
+        onBlur={(e) => {
+          setFocused(false);
+          onBlur?.(e);
+        }}
+        style={[
+          styles.input,
+          focused && styles.inputFocused,
+          !!error && styles.inputError,
+          style,
+        ]}
+      />
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrapper: {
+    gap: 6,
+  },
+  label: {
+    color: colors.textMuted,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  input: {
+    backgroundColor: colors.surfaceAlt,
+    color: colors.text,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: colors.border,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 16,
+  },
+  inputFocused: {
+    borderColor: colors.focus,
+  },
+  inputError: {
+    borderColor: colors.danger,
+  },
+  error: {
+    color: colors.danger,
+    fontSize: 13,
+  },
+});

@@ -1,0 +1,36 @@
+import { Stack } from 'expo-router';
+
+import { useProfiles } from '@/context/ProfileContext';
+import { colors } from '@/theme';
+
+/**
+ * Routes nécessitant un profil actif (protégées par `Stack.Protected` dans le
+ * layout racine). Le `return null` évite de rendre les écrans pendant la frame
+ * où le profil vient d'être retiré.
+ */
+export default function MainLayout() {
+  const { activeProfile } = useProfiles();
+  if (!activeProfile) return null;
+
+  return (
+    <Stack
+      screenOptions={{
+        headerStyle: { backgroundColor: colors.background },
+        headerTintColor: colors.text,
+        headerTitleStyle: { fontWeight: '700' },
+        contentStyle: { backgroundColor: colors.background },
+      }}
+    >
+      <Stack.Screen name="home" options={{ title: 'ICNTV' }} />
+      <Stack.Screen name="settings" options={{ title: 'Paramètres ICNTV' }} />
+      <Stack.Screen name="playlist/add" options={{ title: 'Ajouter une playlist' }} />
+      <Stack.Screen name="playlist/[playlistId]/index" options={{ title: 'Playlist' }} />
+      <Stack.Screen name="playlist/[playlistId]/category" options={{ title: 'Catégorie' }} />
+      <Stack.Screen name="playlist/[playlistId]/edit" options={{ title: 'Modifier la playlist' }} />
+      <Stack.Screen name="playlist/[playlistId]/movie/[itemId]" options={{ title: 'Film' }} />
+      <Stack.Screen name="playlist/[playlistId]/series/[itemId]" options={{ title: 'Série' }} />
+      <Stack.Screen name="playlist/[playlistId]/actor" options={{ title: 'Acteur' }} />
+      <Stack.Screen name="player" options={{ headerShown: false }} />
+    </Stack>
+  );
+}

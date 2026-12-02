@@ -1,0 +1,138 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+
+import {
+  bestReleases,
+  continueWatching,
+  getDetails,
+  getTrending,
+  latestAdded,
+  liveShortcuts,
+  loadDiscoveryCatalog,
+  myList,
+  pickHero,
+  pickSeed,
+  similarTo,
+  withDetails,
+  type DiscoveryCatalog,
+  type DiscoveryItem,
+} from '@/services/discovery';
+import { listFavorites, listHistory } from '@/storage/libraryRepository';
+import { getProgressMap, type ProgressMap } from '@/storage/progressRepository';
+import type { LibraryItem } from '@/types/models';
+
+interface Library {
+  favorites: LibraryItem[];
+  history: LibraryItem[];
+  progress: ProgressMap;
+}
+
+/**
+ * Données de l'accueil « À la une ». Le catalogue (playlists, verrous) et la
+ * bibliothèque (favoris, historique, progression) sont relus à chaque retour
+ * sur l'écran ; les index des playlists restent en cache pour la session.
+ */
+export function useHomeFeed(profileId: string) {
+  const [catalog, setCatalog] = useState<DiscoveryCatalog | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [library, setLibrary] = useState<Library>({ favorites: [], history: [], progress: {} });
+  const [trending, setTrending] = useState<DiscoveryItem[]>([]);
+  const [heroDetails, setHeroDetails] = useState<Record<string, DiscoveryItem>>({});
+  const [similar, setSimilar] = useState<{ seedKey: string; items: DiscoveryItem[] } | null>(null);
+
+  const reloadLibrary = useCallback(async () => {
+    const [favorites, history, progress] = await Promise.all([
+      listFavorites(profileId),
+      listHistory(profileId),
+      getProgressMap(profileId),
+    ]);
+    setLibrary({ favorites, history, progress });
+  }, [profileId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      void reloadLibrary();
+      loadDiscoveryCatalog(profileId)
+        .then((c) => {
+          if (!active) return;
+          // Même contenu et mêmes verrous : on garde l'objet (pas de recalcul des lignes).
+          setCatalog((prev) => (prev?.signature === c.signature ? prev : c));
+          setError(null);
+        })
+        .catch((e: unknown) => active && setError(e instanceof Error ? e.message : 'Chargement impossible'));
+      return () => {
+        active = false;
+      };
+    }, [profileId, reloadLibrary]),
+  );
+
+  // Tendances TMDB croisées avec le catalogue (cache TMDB de 6 h).
+  useEffect(() => {
+    if (!catalog) return;
+    let active = true;
+    void getTrending(catalog)
+      .catch(() => [] as DiscoveryItem[])
+      .then((t) => active && setTrending(t));
+    return () => {
+      active = false;
+    };
+  }, [catalog]);
+
+  const hero = useMemo(() => (catalog ? pickHero(catalog, trending) : []), [catalog, trending]);
+
+  // Fiches des slides du hero (backdrop HD, synopsis, durée, genres).
+  useEffect(() => {
+    let active = true;
+    for (const slide of hero) {
+      void getDetails(slide)
+        .then((d) => active && setHeroDetails((prev) => ({ ...prev, [slide.key]: withDetails(slide, d) })))
+        .catch(() => undefined);
+    }
+    return () => {
+      active = false;
+    };
+  }, [hero]);
+
+  const seed = useMemo(
+    () => (catalog ? pickSeed(catalog, library.history, library.favorites) : null),
+    [catalog, library.history, library.favorites],
+  );
+
+  useEffect(() => {
+    if (!catalog || !seed) return;
+    let active = true;
+    void similarTo(catalog, seed, library.progress)
+      .then((items) => active && setSimilar({ seedKey: seed.key, items }))
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+    // La progression n'influe qu'à la marge : pas de recalcul à chaque retour.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalog, seed?.key]);
+
+  const rows = useMemo(() => {
+    if (!catalog) return null;
+    return {
+      continueItems: continueWatching(catalog, library.progress),
+      live: liveShortcuts(catalog, library.favorites, library.history),
+      myList: myList(catalog, library.favorites),
+      best: bestReleases(catalog, trending),
+      latest: latestAdded(catalog),
+    };
+  }, [catalog, library, trending]);
+
+  return {
+    catalog,
+    error,
+    loading: catalog === null && !error,
+    trending,
+    hero: hero.map((h) => heroDetails[h.key] ?? h),
+    rows,
+    seed,
+    similar: seed && similar?.seedKey === seed.key ? similar.items : [],
+    library,
+    reloadLibrary,
+  };
+}

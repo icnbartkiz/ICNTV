@@ -1,0 +1,51 @@
+import { router } from 'expo-router';
+
+import type { CatalogItem, Playlist } from '@/types/models';
+
+/**
+ * Ouvre la fiche d'un film ou d'une série.
+ * Les séries Xtream ont une fiche avec saisons / épisodes ; les « séries » d'une
+ * playlist M3U sont des vidéos uniques et utilisent la fiche film.
+ */
+export function openMediaDetail(playlist: Playlist, item: CatalogItem, categoryName?: string) {
+  const params = {
+    playlistId: playlist.id,
+    itemId: item.id,
+    kind: item.kind,
+    categoryId: item.categoryId,
+    categoryName: categoryName ?? '',
+    name: item.name,
+    logo: item.logo ?? '',
+    extension: item.extension ?? '',
+  };
+  if (item.kind === 'series' && playlist.type === 'xtream') {
+    router.push({ pathname: '/playlist/[playlistId]/series/[itemId]', params });
+  } else {
+    router.push({ pathname: '/playlist/[playlistId]/movie/[itemId]', params });
+  }
+}
+
+export interface PlayerParams {
+  playlistId: string;
+  kind: 'live' | 'vod' | 'episode';
+  itemId: string;
+  categoryId: string;
+  categoryName: string;
+  title: string;
+  extension?: string;
+  /** Épisode : série parente (historique, retour). */
+  seriesId?: string;
+  seriesTitle?: string;
+  logo?: string;
+  /** "1" : ignorer la position sauvegardée. */
+  restart?: string;
+}
+
+export function openPlayer(params: PlayerParams) {
+  router.push({
+    pathname: '/player',
+    params: Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== ''),
+    ) as Record<string, string>,
+  });
+}

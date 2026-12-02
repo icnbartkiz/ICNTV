@@ -1,0 +1,270 @@
+import { useEffect, useRef, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { useEventListener } from 'expo';
+
+import { Button } from '@/components/Button';
+import { ErrorView, LoadingView } from '@/components/StateViews';
+import { VideoPlayer } from '@/components/VideoPlayer';
+import { useActiveProfile } from '@/context/ProfileContext';
+import { useNowNext } from '@/hooks/useEpg';
+import { useMediaGate } from '@/hooks/useMediaGate';
+import { useNow } from '@/hooks/useNow';
+import { usePinPrompt } from '@/hooks/usePinPrompt';
+import { useStreamPlayer } from '@/hooks/useStreamPlayer';
+import { getCategoryItems, resolveStreamUrl } from '@/services/catalog';
+import { findCurrent } from '@/services/epg/epgService';
+import { applyLiveFormat, canUseExternalPlayer, openInExternalPlayer } from '@/services/playback';
+import { useDeviceSettings } from '@/storage/deviceSettings';
+import { addToHistory } from '@/storage/libraryRepository';
+import {
+  getProgress,
+  progressKey,
+  resumePosition,
+  saveProgress,
+  type ProgressMeta,
+} from '@/storage/progressRepository';
+import { colors } from '@/theme';
+import type { CatalogItem } from '@/types/models';
+import type { PlayerParams } from '@/utils/navigation';
+
+type Params = { [K in keyof PlayerParams]: string };
+
+const SAVE_EVERY_S = 10;
+
+/**
+ * Lecteur plein écran : chaînes (avec zapping dans la catégorie), films et
+ * épisodes (avec reprise à la position sauvegardée dans le profil).
+ * Le contrôle parental est revérifié ici : la route peut être ouverte par lien.
+ */
+export default function PlayerScreen() {
+  const params = useLocalSearchParams<Params>();
+  const kind = params.kind as PlayerParams['kind'];
+  const profile = useActiveProfile();
+  const { askPin, pinPrompt } = usePinPrompt();
+  const now = useNow();
+  const gate = useMediaGate(
+    params.playlistId,
+    kind === 'episode' ? 'series' : kind,
+    params.categoryId ?? '',
+    params.categoryName,
+    askPin,
+  );
+  const { playlist, category } = gate;
+
+  // Liste pour le zapping (live) ou élément unique (film / épisode).
+  const [items, setItems] = useState<CatalogItem[] | null>(null);
+  const [currentId, setCurrentId] = useState(params.itemId);
+  const [startAt, setStartAt] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  const isLive = kind === 'live';
+  const key = isLive ? null : progressKey(params.playlistId, kind as 'vod' | 'episode', params.itemId);
+  // Métadonnées pour « Reprendre la lecture » sur l'accueil.
+  const progressMeta: ProgressMeta = {
+    title: params.title ?? '',
+    logo: params.logo,
+    categoryId: params.categoryId ?? '',
+    categoryName: params.categoryName,
+    extension: params.extension,
+    seriesId: params.seriesId,
+    seriesTitle: params.seriesTitle,
+  };
+  const metaRef = useRef(progressMeta);
+
+  useEffect(() => {
+    if (!playlist || !category) return;
+    let active = true;
+    (async () => {
+      if (isLive) {
+        const list = await getCategoryItems(playlist, category);
+        if (active) setItems(list);
+        return;
+      }
+      const [url, saved] = await Promise.all([
+        resolveStreamUrl(playlist, kind, params.itemId, params.extension),
+        getProgress(profile.id, key!),
+      ]);
+      if (!active) return;
+      setStartAt(params.restart ? 0 : resumePosition(saved));
+      setItems([
+        {
+          id: params.itemId,
+          name: params.title ?? '',
+          kind: kind === 'episode' ? 'series' : 'vod',
+          categoryId: params.categoryId ?? '',
+          logo: params.logo,
+          extension: params.extension,
+          streamUrl: url,
+        },
+      ]);
+    })().catch((e: unknown) => active && setError(e instanceof Error ? e.message : 'Erreur'));
+    return () => {
+      active = false;
+    };
+    // Paramètres de route fixes pour la durée de l'écran.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playlist, category]);
+
+  const settings = useDeviceSettings();
+  // « Lire dans ICNTV » depuis l'écran du lecteur externe : prioritaire sur le réglage.
+  const [forceInternal, setForceInternal] = useState(false);
+  const external = settings.player === 'external' && canUseExternalPlayer && !forceInternal;
+  const [externalError, setExternalError] = useState<string | null>(null);
+
+  const current = items?.find((i) => i.id === currentId) ?? null;
+  const streamUrl =
+    current?.streamUrl && isLive ? applyLiveFormat(current.streamUrl, settings.liveFormat) : current?.streamUrl;
+  const { player, reload } = useStreamPlayer(external ? undefined : streamUrl, current?.name, startAt);
+
+  const launchExternal = async () => {
+    if (!streamUrl || !current) return;
+    player.pause();
+    setExternalError(null);
+    try {
+      await openInExternalPlayer(streamUrl, current.name);
+    } catch (e) {
+      setExternalError(e instanceof Error ? e.message : 'Ouverture impossible.');
+    }
+  };
+
+  // Lecteur externe par défaut : ouverture automatique, une fois par élément.
+  const launchedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!external || !streamUrl || launchedFor.current === streamUrl) return;
+    launchedFor.current = streamUrl;
+    void launchExternal();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- lancement unique par URL
+  }, [external, streamUrl]);
+  const epg = useNowNext(isLive ? playlist : null, current);
+
+  // Historique : la chaîne ou le film lu ; pour un épisode, la série parente.
+  useEffect(() => {
+    if (!current) return;
+    if (kind === 'episode' && params.seriesId) {
+      void addToHistory(
+        profile.id,
+        params.playlistId,
+        {
+          id: params.seriesId,
+          name: params.seriesTitle ?? current.name,
+          kind: 'series',
+          categoryId: params.categoryId ?? '',
+          logo: params.logo,
+        },
+        category?.name,
+      );
+    } else {
+      void addToHistory(profile.id, params.playlistId, current, category?.name);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current]);
+
+  // Sauvegarde de la position (toutes les 10 s, en fin de lecture et en quittant).
+  const lastSaved = useRef(0);
+  const lastPosition = useRef({ position: 0, duration: 0 });
+  useEventListener(player, 'timeUpdate', ({ currentTime }) => {
+    if (!key) return;
+    lastPosition.current = { position: currentTime, duration: player.duration };
+    if (Math.abs(currentTime - lastSaved.current) >= SAVE_EVERY_S && player.duration > 0) {
+      lastSaved.current = currentTime;
+      void saveProgress(profile.id, key, currentTime, player.duration, metaRef.current);
+    }
+  });
+  useEventListener(player, 'playToEnd', () => {
+    if (key && player.duration > 0) {
+      void saveProgress(profile.id, key, player.duration, player.duration, metaRef.current);
+    }
+  });
+  useEffect(() => {
+    const profileId = profile.id;
+    const ref = lastPosition;
+    const meta = metaRef.current;
+    return () => {
+      const { position, duration } = ref.current;
+      if (key && duration > 0 && position > 0) void saveProgress(profileId, key, position, duration, meta);
+    };
+  }, [key, profile.id]);
+
+  const zap = (direction: 1 | -1) => {
+    if (!items || items.length === 0) return;
+    const index = items.findIndex((i) => i.id === currentId);
+    setCurrentId(items[(index + direction + items.length) % items.length].id);
+  };
+
+  const failure = error ?? gate.error;
+
+  return (
+    <View style={styles.root}>
+      <Stack.Screen options={{ headerShown: false, animation: 'fade' }} />
+      {failure ? (
+        <ErrorView message={failure} onRetry={() => router.back()} />
+      ) : !current ? (
+        <LoadingView label="Préparation de la lecture…" />
+      ) : external ? (
+        <View style={styles.external}>
+          <Text style={styles.externalTitle} numberOfLines={2}>
+            {current.name}
+          </Text>
+          <Text style={styles.externalText}>
+            {externalError ?? 'Lecture dans le lecteur externe (VLC, MX Player…).'}
+          </Text>
+          <View style={styles.externalActions}>
+            <Button label="↗ Ouvrir dans le lecteur externe" onPress={() => void launchExternal()} hasTVPreferredFocus />
+            <Button label="▶ Lire dans ICNTV" variant="secondary" onPress={() => setForceInternal(true)} />
+            <Button label="Retour" variant="ghost" onPress={() => router.back()} />
+          </View>
+        </View>
+      ) : (
+        <VideoPlayer
+          player={player}
+          title={current.name}
+          programme={isLive ? findCurrent(epg.programmes, now) : undefined}
+          isLive={isLive}
+          fullscreen
+          onExitFullscreen={() => router.back()}
+          onZap={isLive ? zap : undefined}
+          onRetry={reload}
+          onOpenExternal={canUseExternalPlayer ? () => void launchExternal() : undefined}
+          style={styles.hiddenPreview}
+        />
+      )}
+      {pinPrompt}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: '#000',
+  },
+  hiddenPreview: {
+    opacity: 0,
+  },
+  external: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 16,
+    padding: 32,
+    backgroundColor: colors.background,
+  },
+  externalTitle: {
+    color: colors.text,
+    fontSize: 24,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  externalText: {
+    color: colors.textMuted,
+    fontSize: 15,
+    textAlign: 'center',
+  },
+  externalActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 12,
+  },
+});

@@ -1,0 +1,24 @@
+const NS = 'iptv';
+
+/** Clés AsyncStorage (données non sensibles). */
+export const storageKeys = {
+  profiles: `${NS}:profiles`,
+  lastProfileId: `${NS}:lastProfileId`,
+  playlists: (profileId: string) => `${NS}:p:${profileId}:playlists`,
+  favorites: (profileId: string) => `${NS}:p:${profileId}:favorites`,
+  history: (profileId: string) => `${NS}:p:${profileId}:history`,
+  categoryLocks: (profileId: string, playlistId: string) =>
+    `${NS}:p:${profileId}:locks:${playlistId}`,
+  progress: (profileId: string) => `${NS}:p:${profileId}:progress`,
+  /** Réglages de l'appareil (lecture, formats, VPN), communs à tous les profils. */
+  deviceSettings: `${NS}:deviceSettings`,
+};
+
+/** Clés SecureStore (alphanumérique, ".", "-", "_" uniquement). */
+export const secureKeys = {
+  profilePin: (profileId: string) => `profile_pin.${profileId}`,
+  parentalPin: (profileId: string) => `parental_pin.${profileId}`,
+  playlistSecret: (playlistId: string) => `playlist_secret.${playlistId}`,
+  /** Clé API TMDB, partagée par tous les profils de l'appareil. */
+  tmdbApiKey: 'tmdb_api_key',
+};

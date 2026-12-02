@@ -1,0 +1,327 @@
+/**
+ * Client TMDB (API v3). Accepte une « clé API » v3 (32 caractères hexa) ou un
+ * « jeton d'accès en lecture » v4 (JWT, envoyé en Bearer).
+ */
+import { createTimeoutSignal, NetworkError, toNetworkError } from '../http';
+import { tmdbKeyStore } from '@/storage/secureStore';
+
+const API = 'https://api.themoviedb.org/3';
+const IMAGE = 'https://image.tmdb.org/t/p';
+const LANGUAGE = 'fr-FR';
+const TTL_MS = 6 * 3_600_000;
+
+export type TmdbImageSize = 'w185' | 'w342' | 'w500' | 'w780' | 'w1280' | 'h632' | 'original';
+
+export function tmdbImage(path: string | null | undefined, size: TmdbImageSize): string | undefined {
+  return path ? `${IMAGE}/${size}${path}` : undefined;
+}
+
+// --- Types (sous-ensemble utile des réponses) --------------------------------------
+
+export interface TmdbGenre {
+  id: number;
+  name: string;
+}
+
+export interface TmdbCastMember {
+  id: number;
+  name: string;
+  character?: string;
+  profile_path: string | null;
+  order?: number;
+  known_for_department?: string;
+}
+
+export interface TmdbCrewMember {
+  id: number;
+  name: string;
+  job: string;
+  department?: string;
+  profile_path: string | null;
+}
+
+export interface TmdbVideo {
+  key: string;
+  site: string;
+  type: string;
+  official?: boolean;
+  iso_639_1?: string;
+}
+
+interface TmdbCommon {
+  id: number;
+  overview: string;
+  poster_path: string | null;
+  backdrop_path: string | null;
+  vote_average: number;
+  genres: TmdbGenre[];
+  credits?: { cast: TmdbCastMember[]; crew: TmdbCrewMember[] };
+  videos?: { results: TmdbVideo[] };
+}
+
+export interface TmdbMovie extends TmdbCommon {
+  title: string;
+  original_title: string;
+  release_date: string;
+  runtime: number | null;
+}
+
+export interface TmdbTv extends TmdbCommon {
+  name: string;
+  original_name: string;
+  first_air_date: string;
+  episode_run_time: number[];
+  created_by?: { id: number; name: string; profile_path: string | null }[];
+}
+
+export interface TmdbPerson {
+  id: number;
+  name: string;
+  biography: string;
+  birthday: string | null;
+  deathday: string | null;
+  place_of_birth: string | null;
+  profile_path: string | null;
+  known_for_department?: string;
+}
+
+export interface TmdbCredit {
+  id: number;
+  media_type: 'movie' | 'tv';
+  title?: string;
+  original_title?: string;
+  name?: string;
+  original_name?: string;
+  release_date?: string;
+  first_air_date?: string;
+  poster_path: string | null;
+  popularity: number;
+  vote_average?: number;
+  character?: string;
+  job?: string;
+}
+
+export interface TmdbSearchResult {
+  id: number;
+  title?: string;
+  name?: string;
+  original_title?: string;
+  original_name?: string;
+  release_date?: string;
+  first_air_date?: string;
+  popularity: number;
+}
+
+// --- Requêtes ------------------------------------------------------------------
+
+const cache = new Map<string, { at: number; promise: Promise<unknown> }>();
+
+/** Clé lue une fois par session (invalidée par `setTmdbApiKey`). */
+let keyPromise: Promise<string | null> | null = null;
+const getKey = () => (keyPromise ??= tmdbKeyStore.get());
+
+export async function setTmdbApiKey(key: string | null) {
+  await tmdbKeyStore.set(key);
+  keyPromise = null;
+  cache.clear();
+}
+
+export async function hasTmdbKey(): Promise<boolean> {
+  return !!(await getKey());
+}
+
+async function request<T>(
+  path: string,
+  params: Record<string, string | number | undefined> = {},
+  apiKey?: string,
+): Promise<T> {
+  const key = apiKey ?? (await getKey());
+  if (!key) throw new NetworkError('auth', 'Aucune clé TMDB configurée.');
+  const isBearer = key.startsWith('eyJ');
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined) query.set(k, String(v));
+  if (!isBearer) query.set('api_key', key);
+  const url = `${API}${path}?${query.toString()}`;
+
+  const cacheKey = apiKey ? null : url;
+  const hit = cacheKey ? cache.get(cacheKey) : undefined;
+  if (hit && Date.now() - hit.at < TTL_MS) return hit.promise as Promise<T>;
+
+  const promise = (async () => {
+    const timeout = createTimeoutSignal(15_000);
+    try {
+      const response = await fetch(url, {
+        signal: timeout.signal,
+        headers: {
+          Accept: 'application/json',
+          ...(isBearer && { Authorization: `Bearer ${key}` }),
+        },
+      });
+      if (response.status === 401) throw new NetworkError('auth', 'Clé TMDB invalide.', 401);
+      if (response.status === 404) throw new NetworkError('http', 'Introuvable sur TMDB.', 404);
+      if (!response.ok) throw new NetworkError('http', `TMDB indisponible (HTTP ${response.status}).`, response.status);
+      return (await response.json()) as T;
+    } catch (error) {
+      throw toNetworkError(error, timeout.didTimeout(), false);
+    } finally {
+      timeout.cleanup();
+    }
+  })();
+  if (cacheKey) {
+    cache.set(cacheKey, { at: Date.now(), promise });
+    promise.catch(() => cache.delete(cacheKey));
+  }
+  return promise;
+}
+
+/** Vérifie une clé avant de l'enregistrer. */
+export async function validateTmdbKey(key: string): Promise<boolean> {
+  try {
+    await request('/configuration', {}, key.trim());
+    return true;
+  } catch (error) {
+    if (error instanceof NetworkError && error.code === 'auth') return false;
+    throw error;
+  }
+}
+
+const APPEND = 'credits,videos';
+const VIDEO_LANGUAGES = 'fr,en,null';
+
+export const getTmdbMovie = (id: number | string) =>
+  request<TmdbMovie>(`/movie/${id}`, { language: LANGUAGE, append_to_response: APPEND, include_video_language: VIDEO_LANGUAGES });
+
+export const getTmdbTv = (id: number | string) =>
+  request<TmdbTv>(`/tv/${id}`, { language: LANGUAGE, append_to_response: APPEND, include_video_language: VIDEO_LANGUAGES });
+
+export interface TmdbSeason {
+  season_number: number;
+  episodes: {
+    episode_number: number;
+    name: string;
+    overview: string;
+    still_path: string | null;
+    runtime: number | null;
+  }[];
+}
+
+export const getTmdbSeason = (tvId: number | string, season: number) =>
+  request<TmdbSeason>(`/tv/${tvId}/season/${season}`, { language: LANGUAGE });
+
+export async function getTmdbPerson(id: number | string): Promise<TmdbPerson> {
+  const person = await request<TmdbPerson>(`/person/${id}`, { language: LANGUAGE });
+  if (!person.biography) {
+    // Beaucoup de biographies n'existent qu'en anglais.
+    const en = await request<TmdbPerson>(`/person/${id}`, { language: 'en-US' }).catch(() => null);
+    if (en?.biography) return { ...person, biography: en.biography };
+  }
+  return person;
+}
+
+export async function getTmdbCombinedCredits(id: number | string) {
+  const data = await request<{ cast: TmdbCredit[]; crew: TmdbCredit[] }>(
+    `/person/${id}/combined_credits`,
+    { language: LANGUAGE },
+  );
+  return { cast: data.cast ?? [], crew: data.crew ?? [] };
+}
+
+async function search(kind: 'movie' | 'tv', title: string, year?: number) {
+  const params = { query: title, language: LANGUAGE, include_adult: 'false' };
+  const yearParam = kind === 'movie' ? { year } : { first_air_date_year: year };
+  let { results } = await request<{ results: TmdbSearchResult[] }>(`/search/${kind}`, { ...params, ...yearParam });
+  // Année parfois fausse dans les playlists : seconde tentative sans.
+  if (results.length === 0 && year) {
+    ({ results } = await request<{ results: TmdbSearchResult[] }>(`/search/${kind}`, params));
+  }
+  return results[0] ?? null;
+}
+
+export const searchTmdbMovie = (title: string, year?: number) => search('movie', title, year);
+export const searchTmdbTv = (title: string, year?: number) => search('tv', title, year);
+
+export async function searchTmdbPerson(name: string) {
+  const { results } = await request<{ results: (TmdbSearchResult & { profile_path: string | null })[] }>(
+    '/search/person',
+    { query: name, language: LANGUAGE, include_adult: 'false' },
+  );
+  return results[0] ?? null;
+}
+
+/** Bande-annonce YouTube préférée : officielle FR, puis officielle EN, puis n'importe laquelle. */
+export function pickTrailer(videos: TmdbVideo[] | undefined): string | undefined {
+  const youtube = (videos ?? []).filter((v) => v.site === 'YouTube');
+  const score = (v: TmdbVideo) =>
+    (v.type === 'Trailer' ? 4 : v.type === 'Teaser' ? 2 : 0) +
+    (v.iso_639_1 === 'fr' ? 2 : 0) +
+    (v.official ? 1 : 0);
+  return youtube.sort((a, b) => score(b) - score(a))[0]?.key;
+}
+
+// --- Découverte (accueil « À la une », recommandations) ------------------------
+
+/** Élément d'une liste TMDB (tendances, recommandations). */
+export interface TmdbListItem {
+  id: number;
+  media_type?: 'movie' | 'tv' | 'person';
+  title?: string;
+  original_title?: string;
+  name?: string;
+  original_name?: string;
+  release_date?: string;
+  first_air_date?: string;
+  overview?: string;
+  poster_path: string | null;
+  backdrop_path: string | null;
+  vote_average?: number;
+  popularity: number;
+  genre_ids?: number[];
+}
+
+/** Genres TMDB (films et séries) en français : identifiants stables de l'API. */
+export const TMDB_GENRE_NAMES: Record<number, string> = {
+  28: 'Action',
+  12: 'Aventure',
+  16: 'Animation',
+  35: 'Comédie',
+  80: 'Crime',
+  99: 'Documentaire',
+  18: 'Drame',
+  10751: 'Familial',
+  14: 'Fantastique',
+  36: 'Histoire',
+  27: 'Horreur',
+  10402: 'Musique',
+  9648: 'Mystère',
+  10749: 'Romance',
+  878: 'Science-Fiction',
+  10770: 'Téléfilm',
+  53: 'Thriller',
+  10752: 'Guerre',
+  37: 'Western',
+  10759: 'Action & Aventure',
+  10762: 'Enfants',
+  10763: 'Info',
+  10764: 'Téléréalité',
+  10765: 'Science-Fiction & Fantastique',
+  10766: 'Feuilleton',
+  10767: 'Talk-show',
+  10768: 'Guerre & Politique',
+};
+
+/** Tendances de la semaine (films ou séries), avec le type de média renseigné. */
+export async function getTmdbTrending(kind: 'movie' | 'tv', page = 1): Promise<TmdbListItem[]> {
+  const { results } = await request<{ results: TmdbListItem[] }>(`/trending/${kind}/week`, {
+    language: LANGUAGE,
+    page,
+  });
+  return (results ?? []).map((r) => ({ ...r, media_type: kind }));
+}
+
+/** Recommandations TMDB pour un film ou une série. */
+export async function getTmdbRecommendations(kind: 'movie' | 'tv', id: number): Promise<TmdbListItem[]> {
+  const { results } = await request<{ results: TmdbListItem[] }>(`/${kind}/${id}/recommendations`, {
+    language: LANGUAGE,
+  });
+  return (results ?? []).map((r) => ({ ...r, media_type: kind }));
+}

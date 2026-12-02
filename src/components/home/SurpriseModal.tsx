@@ -1,0 +1,449 @@
+import { useRef, useState } from 'react';
+import { Animated, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+
+import { Button } from '@/components/Button';
+import { Focusable } from '@/components/Focusable';
+import { TrailerModal } from '@/components/media/TrailerModal';
+import { useDeviceType } from '@/hooks/useDeviceType';
+import {
+  MOOD_LABELS,
+  pickSuggestion,
+  randomTitles,
+  type DiscoveryCatalog,
+  type DiscoveryItem,
+  type Mood,
+  type Suggestion,
+  type SurpriseFilters,
+} from '@/services/discovery';
+import type { ProgressMap } from '@/storage/progressRepository';
+import { colors } from '@/theme';
+import { formatDuration } from '@/utils/mediaTitle';
+
+interface SurpriseModalProps {
+  visible: boolean;
+  catalog: DiscoveryCatalog | null;
+  trending: DiscoveryItem[];
+  progress: ProgressMap;
+  onClose: () => void;
+  onLaunch: (suggestion: Suggestion) => void;
+  onOpenDetail: (item: DiscoveryItem) => void;
+}
+
+type Step = 'filters' | 'drawing' | 'result' | 'empty';
+
+const FORMAT_OPTIONS: { value: SurpriseFilters['format']; label: string }[] = [
+  { value: 'vod', label: '🎬 Film' },
+  { value: 'series', label: '📺 Série' },
+  { value: 'any', label: 'Les deux' },
+];
+
+const MOOD_OPTIONS: { value: SurpriseFilters['mood']; label: string }[] = [
+  ...(Object.keys(MOOD_LABELS) as Mood[]).map((m) => ({ value: m, label: MOOD_LABELS[m] })),
+  { value: 'any', label: 'Peu importe' },
+];
+
+const DURATION_OPTIONS: { value: SurpriseFilters['duration']; label: string }[] = [
+  { value: 'short', label: 'Moins de 1h45 (soirée rapide)' },
+  { value: 'standard', label: 'Standard (~2h)' },
+  { value: 'any', label: 'Peu importe' },
+];
+
+const DEFAULT_FILTERS: SurpriseFilters = { format: 'vod', mood: 'any', duration: 'any' };
+const SHUFFLE_TICK_MS = 85;
+/** Durée minimale du « tirage au sort », même si la réponse est instantanée. */
+const MIN_DRAW_MS = 900;
+
+/** « Qu'est-ce qu'on regarde ce soir ? » : 3 filtres, tirage animé, lancement immédiat. */
+export function SurpriseModal({
+  visible,
+  catalog,
+  trending,
+  progress,
+  onClose,
+  onLaunch,
+  onOpenDetail,
+}: SurpriseModalProps) {
+  const { isTV } = useDeviceType();
+  const [step, setStep] = useState<Step>('filters');
+  const [filters, setFilters] = useState<SurpriseFilters>(DEFAULT_FILTERS);
+  const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
+  const [shuffle, setShuffle] = useState<DiscoveryItem | null>(null);
+  const [trailer, setTrailer] = useState<string | null>(null);
+  const proposed = useRef(new Set<string>());
+  const drawId = useRef(0);
+  const [reveal] = useState(() => new Animated.Value(0));
+
+  // Monté uniquement à l'ouverture (voir l'accueil) : chaque ouverture repart des filtres.
+  const close = () => {
+    drawId.current += 1; // ignore un tirage encore en cours
+    onClose();
+  };
+
+  const draw = async (current: SurpriseFilters) => {
+    if (!catalog) return;
+    const id = ++drawId.current;
+    setStep('drawing');
+    reveal.setValue(0);
+
+    // Animation « machine à sous » pendant la recherche.
+    const pool = randomTitles(catalog, 40);
+    let tick = 0;
+    const timer = setInterval(() => {
+      tick += 1;
+      setShuffle(pool[tick % Math.max(1, pool.length)] ?? null);
+    }, SHUFFLE_TICK_MS);
+
+    const [result] = await Promise.all([
+      pickSuggestion(catalog, current, progress, proposed.current, trending).catch(() => null),
+      new Promise((resolve) => setTimeout(resolve, MIN_DRAW_MS)),
+    ]);
+    clearInterval(timer);
+    if (id !== drawId.current) return; // modale fermée ou nouveau tirage entre-temps
+
+    if (!result) {
+      setStep('empty');
+      return;
+    }
+    proposed.current.add(result.item.key);
+    setSuggestion(result);
+    setStep('result');
+    Animated.spring(reveal, { toValue: 1, friction: 7, tension: 70, useNativeDriver: true }).start();
+  };
+
+  const item = suggestion?.item;
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={close} supportedOrientations={['portrait', 'landscape']}>
+      <View style={styles.overlay}>
+        <View style={[styles.panel, isTV && styles.panelTV]}>
+          {step === 'filters' ? (
+            <ScrollView contentContainerStyle={styles.body}>
+              <Text style={[styles.heading, isTV && styles.headingTV]}>🍿 Qu’est-ce qu’on regarde ce soir ?</Text>
+              <FilterGroup
+                title="1. Format"
+                options={FORMAT_OPTIONS}
+                value={filters.format}
+                onChange={(format) => setFilters((f) => ({ ...f, format }))}
+                preferredFocus
+              />
+              <FilterGroup
+                title="2. Ambiance / Genre"
+                options={MOOD_OPTIONS}
+                value={filters.mood}
+                onChange={(mood) => setFilters((f) => ({ ...f, mood }))}
+              />
+              <FilterGroup
+                title="3. Durée max"
+                options={DURATION_OPTIONS}
+                value={filters.duration}
+                onChange={(duration) => setFilters((f) => ({ ...f, duration }))}
+              />
+              <View style={styles.actions}>
+                <Button label="🎲 Trouver un film" onPress={() => void draw(filters)} disabled={!catalog} />
+                <Button label="Fermer" variant="ghost" onPress={close} />
+              </View>
+            </ScrollView>
+          ) : step === 'drawing' ? (
+            <View style={[styles.body, styles.center]}>
+              <Text style={styles.drawLabel}>🎲 Tirage au sort…</Text>
+              <View style={styles.shuffleCard}>
+                {shuffle?.poster ? (
+                  <Image source={shuffle.poster} style={StyleSheet.absoluteFill} contentFit="cover" />
+                ) : null}
+              </View>
+              <Text style={styles.shuffleTitle} numberOfLines={1}>
+                {shuffle?.title ?? ''}
+              </Text>
+            </View>
+          ) : step === 'empty' ? (
+            <View style={[styles.body, styles.center]}>
+              <Text style={styles.heading}>Aucun titre ne correspond</Text>
+              <Text style={styles.muted}>
+                Élargissez les filtres (« Peu importe ») : les titres déjà vus, déjà proposés ou issus de
+                catégories verrouillées sont écartés.
+              </Text>
+              <View style={styles.actions}>
+                <Button label="Modifier les filtres" onPress={() => setStep('filters')} hasTVPreferredFocus />
+                <Button
+                  label="🔄 Réessayer"
+                  variant="secondary"
+                  onPress={() => {
+                    proposed.current.clear();
+                    void draw(filters);
+                  }}
+                />
+                <Button label="Fermer" variant="ghost" onPress={close} />
+              </View>
+            </View>
+          ) : item ? (
+            <Animated.View
+              style={[
+                styles.result,
+                {
+                  opacity: reveal,
+                  transform: [{ scale: reveal.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }) }],
+                },
+              ]}
+            >
+              {item.backdrop ?? item.poster ? (
+                <Image
+                  source={item.backdrop ?? item.poster}
+                  style={StyleSheet.absoluteFill}
+                  contentFit="cover"
+                  blurRadius={item.backdrop ? 0 : 20}
+                  transition={250}
+                />
+              ) : null}
+              <LinearGradient
+                colors={['rgba(11,15,25,0.35)', 'rgba(11,15,25,0.9)', '#0B0F19']}
+                locations={[0, 0.5, 1]}
+                style={StyleSheet.absoluteFill}
+              />
+              <ScrollView contentContainerStyle={[styles.body, styles.resultBody]}>
+                <Text style={styles.drawLabel}>✨ Notre proposition</Text>
+                <View style={styles.resultRow}>
+                  {item.poster ? (
+                    <Image source={item.poster} style={[styles.poster, isTV && styles.posterTV]} contentFit="cover" />
+                  ) : null}
+                  <View style={styles.resultInfo}>
+                    <Text style={[styles.title, isTV && styles.titleTV]} numberOfLines={2}>
+                      {item.title}
+                    </Text>
+                    <Text style={styles.meta}>
+                      {[
+                        item.kind === 'series' ? 'Série' : 'Film',
+                        item.year ? String(item.year) : null,
+                        item.rating ? `★ ${item.rating.toFixed(1)}/10` : null,
+                        formatDuration(item.durationMin),
+                      ]
+                        .filter(Boolean)
+                        .join('  ·  ')}
+                    </Text>
+                    {item.genres.length > 0 ? (
+                      <Text style={styles.genres} numberOfLines={1}>
+                        {item.genres.slice(0, 4).join(' · ')}
+                      </Text>
+                    ) : null}
+                    <Text style={styles.overview} numberOfLines={isTV ? 5 : 6}>
+                      {item.overview ?? 'Aucun synopsis disponible.'}
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.actions}>
+                  <Button
+                    label="▶ Lancer maintenant"
+                    onPress={() => suggestion && onLaunch(suggestion)}
+                    hasTVPreferredFocus
+                  />
+                  <Button label="🔄 Une autre proposition" variant="secondary" onPress={() => void draw(filters)} />
+                  <Button label="Voir la fiche" variant="secondary" onPress={() => onOpenDetail(item)} />
+                  {item.trailerYoutubeId ? (
+                    <Button
+                      label="🎬 Bande-annonce"
+                      variant="secondary"
+                      onPress={() => setTrailer(item.trailerYoutubeId ?? null)}
+                    />
+                  ) : null}
+                  <Button label="Filtres" variant="ghost" onPress={() => setStep('filters')} />
+                </View>
+              </ScrollView>
+            </Animated.View>
+          ) : null}
+        </View>
+      </View>
+      <TrailerModal youtubeId={trailer} title={item?.title} onClose={() => setTrailer(null)} />
+    </Modal>
+  );
+}
+
+function FilterGroup<T extends string>({
+  title,
+  options,
+  value,
+  onChange,
+  preferredFocus,
+}: {
+  title: string;
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+  preferredFocus?: boolean;
+}) {
+  return (
+    <View style={styles.group}>
+      <Text style={styles.groupTitle}>{title}</Text>
+      <View style={styles.chips}>
+        {options.map((o, i) => {
+          const selected = o.value === value;
+          return (
+            <Focusable
+              key={o.value}
+              onPress={() => onChange(o.value)}
+              hasTVPreferredFocus={preferredFocus && i === 0}
+              focusScale={1.06}
+              accessibilityState={{ selected }}
+              accessibilityLabel={o.label}
+              style={[styles.chip, selected && styles.chipSelected]}
+            >
+              <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                {selected ? '✓ ' : ''}
+                {o.label}
+              </Text>
+            </Focusable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 16,
+  },
+  panel: {
+    width: '100%',
+    maxWidth: 640,
+    maxHeight: '94%',
+    borderRadius: 20,
+    backgroundColor: '#0B0F19',
+    borderWidth: 1,
+    borderColor: 'rgba(0,210,255,0.35)',
+    overflow: 'hidden',
+  },
+  panelTV: {
+    maxWidth: 1100,
+  },
+  body: {
+    padding: 22,
+    gap: 16,
+  },
+  center: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 320,
+  },
+  heading: {
+    color: colors.text,
+    fontSize: 22,
+    fontWeight: '900',
+  },
+  headingTV: {
+    fontSize: 30,
+  },
+  muted: {
+    color: colors.textMuted,
+    fontSize: 15,
+    lineHeight: 21,
+    textAlign: 'center',
+  },
+  group: {
+    gap: 8,
+  },
+  groupTitle: {
+    color: '#00D2FF',
+    fontSize: 14,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  chips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 999,
+    backgroundColor: colors.surfaceAlt,
+  },
+  chipSelected: {
+    backgroundColor: '#3A7BD5',
+  },
+  chipText: {
+    color: colors.textMuted,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  chipTextSelected: {
+    color: colors.text,
+  },
+  actions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  drawLabel: {
+    color: '#00D2FF',
+    fontSize: 14,
+    fontWeight: '900',
+    letterSpacing: 2,
+  },
+  shuffleCard: {
+    width: 150,
+    height: 225,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: colors.surfaceAlt,
+    borderWidth: 2,
+    borderColor: '#00D2FF',
+  },
+  shuffleTitle: {
+    color: colors.text,
+    fontSize: 17,
+    fontWeight: '800',
+    maxWidth: 420,
+  },
+  result: {
+    minHeight: 360,
+  },
+  resultBody: {
+    paddingTop: 28,
+  },
+  resultRow: {
+    flexDirection: 'row',
+    gap: 18,
+  },
+  poster: {
+    width: 110,
+    height: 165,
+    borderRadius: 12,
+  },
+  posterTV: {
+    width: 190,
+    height: 285,
+  },
+  resultInfo: {
+    flex: 1,
+    gap: 8,
+  },
+  title: {
+    color: colors.text,
+    fontSize: 24,
+    fontWeight: '900',
+  },
+  titleTV: {
+    fontSize: 36,
+  },
+  meta: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  genres: {
+    color: '#00D2FF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  overview: {
+    color: 'rgba(255,255,255,0.88)',
+    fontSize: 15,
+    lineHeight: 22,
+  },
+});
