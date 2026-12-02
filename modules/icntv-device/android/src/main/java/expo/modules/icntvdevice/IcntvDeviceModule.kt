@@ -12,7 +12,7 @@ import java.net.NetworkInterface
 import java.util.Collections
 
 /** Interfaces créées par les clients VPN (OpenVPN, WireGuard, IPsec, PPTP/L2TP…). */
-private val VPN_INTERFACE = Regex("^(tun|tap|ppp|wg|ipsec|utun)\d*.*", RegexOption.IGNORE_CASE)
+private val VPN_INTERFACE = Regex("""^(tun|tap|ppp|wg|ipsec|utun)\d*.*""", RegexOption.IGNORE_CASE)
 
 /**
  * Fonctions Android utilisées par ICNTV :
@@ -43,7 +43,7 @@ class IcntvDeviceModule : Module() {
           ?.filter { it.isUp && VPN_INTERFACE.matches(it.name) }
           ?.map { it.name }
           ?: emptyList()
-      } catch (_: Exception) {
+      } catch (e: Exception) {
         emptyList()
       }
 
@@ -59,7 +59,7 @@ class IcntvDeviceModule : Module() {
         @Suppress("DEPRECATION")
         context.packageManager.getPackageInfo(packageName, 0)
         true
-      } catch (_: PackageManager.NameNotFoundException) {
+      } catch (e: PackageManager.NameNotFoundException) {
         false
       }
     }
