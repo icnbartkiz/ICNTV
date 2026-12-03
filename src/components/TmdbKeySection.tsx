@@ -3,22 +3,22 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { Button } from './Button';
 import { TextField } from './TextField';
-import { hasTmdbKey, setTmdbApiKey, validateTmdbKey } from '@/services/metadata/tmdb';
+import { getTmdbKeySource, setTmdbApiKey, validateTmdbKey, type TmdbKeySource } from '@/services/metadata/tmdb';
 import { colors } from '@/theme';
 
 /**
- * Clé API TMDB (optionnelle) : synopsis FR, notes, casting avec photos,
- * bandes-annonces, biographies et filmographies. Vérifiée avant d'être
- * enregistrée dans SecureStore.
+ * Clé API TMDB : synopsis FR, notes, casting avec photos, bandes-annonces,
+ * biographies et filmographies. Une clé intégrée est active par défaut ; une
+ * clé personnalisée (vérifiée puis stockée dans SecureStore) la remplace.
  */
 export function TmdbKeySection() {
-  const [configured, setConfigured] = useState<boolean | null>(null);
+  const [source, setSource] = useState<TmdbKeySource | null | undefined>(undefined);
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
 
   useEffect(() => {
-    void hasTmdbKey().then(setConfigured);
+    void getTmdbKeySource().then(setSource);
   }, []);
 
   const save = async () => {
@@ -31,8 +31,8 @@ export function TmdbKeySection() {
       }
       await setTmdbApiKey(value);
       setValue('');
-      setConfigured(true);
-      setMessage({ text: 'Clé TMDB enregistrée.', ok: true });
+      setSource('custom');
+      setMessage({ text: 'Clé TMDB personnalisée enregistrée.', ok: true });
     } catch (e) {
       setMessage({ text: e instanceof Error ? e.message : 'TMDB injoignable.', ok: false });
     } finally {
@@ -42,20 +42,22 @@ export function TmdbKeySection() {
 
   const remove = async () => {
     await setTmdbApiKey(null);
-    setConfigured(false);
-    setMessage({ text: 'Clé TMDB supprimée.', ok: true });
+    setSource(await getTmdbKeySource());
+    setMessage({ text: 'Clé personnalisée supprimée : la clé intégrée ICNTV est de nouveau utilisée.', ok: true });
   };
 
   return (
     <View style={styles.root}>
       <Text style={styles.section}>Enrichissement TMDB</Text>
       <Text style={styles.help}>
-        {configured
-          ? '✓ Une clé TMDB est configurée (partagée par tous les profils de cet appareil).'
-          : 'Optionnel : une clé gratuite (themoviedb.org › Paramètres › API) ajoute synopsis en français, notes, casting avec photos, bandes-annonces et filmographies.'}
+        {source === 'custom'
+          ? '✓ Votre clé TMDB personnalisée est active (partagée par tous les profils de cet appareil).'
+          : source === 'default'
+            ? '✓ Clé TMDB ICNTV active par défaut : synopsis en français, notes, casting, bandes-annonces et tendances sans configuration. Vous pouvez saisir votre propre clé pour la remplacer.'
+            : 'Aucune clé TMDB : saisissez une clé gratuite (themoviedb.org › Paramètres › API) pour activer synopsis, casting et tendances.'}
       </Text>
       <TextField
-        label={configured ? 'Remplacer la clé API TMDB' : 'Clé API TMDB'}
+        label={source ? 'Clé API TMDB personnalisée (optionnelle)' : 'Clé API TMDB'}
         value={value}
         onChangeText={setValue}
         autoCapitalize="none"
@@ -65,7 +67,9 @@ export function TmdbKeySection() {
       {message ? <Text style={[styles.help, { color: message.ok ? colors.success : colors.danger }]}>{message.text}</Text> : null}
       <View style={styles.row}>
         <Button label="Vérifier et enregistrer" onPress={() => void save()} loading={busy} disabled={!value.trim()} />
-        {configured ? <Button label="Supprimer la clé" variant="ghost" onPress={() => void remove()} /> : null}
+        {source === 'custom' ? (
+          <Button label="Revenir à la clé par défaut" variant="ghost" onPress={() => void remove()} />
+        ) : null}
       </View>
     </View>
   );

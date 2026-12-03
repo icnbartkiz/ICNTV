@@ -56,6 +56,7 @@
     "experiments": {
       "typedRoutes": true
     },
+    "backgroundColor": "#0B0F19",
     "extra": {
       "router": {
         "asyncRoutes": {
@@ -63,9 +64,8 @@
         }
       },
       "eas": {
-        "projectId": "e0de5fc5-c7fc-487c-a057-daf2a4c53514"
+        "projectId": "0f605c9e-f214-4368-a9bc-e0e981c77f42"
       }
-    },
-    "backgroundColor": "#0B0F19"
+    }
   }
 }

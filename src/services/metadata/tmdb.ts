@@ -116,9 +116,31 @@ export interface TmdbSearchResult {
 
 const cache = new Map<string, { at: number; promise: Promise<unknown> }>();
 
+/**
+ * Clé TMDB intégrée à ICNTV : utilisée tant qu'aucune clé personnalisée n'est
+ * enregistrée dans SecureStore. `EXPO_PUBLIC_TMDB_API_KEY` (.env / EAS) prime
+ * sur la valeur codée en dur.
+ */
+export const DEFAULT_TMDB_API_KEY = process.env.EXPO_PUBLIC_TMDB_API_KEY?.trim() || 'e78d80e6037b5aec9111a3e032a5b633';
+
+export type TmdbKeySource = 'custom' | 'default';
+
 /** Clé lue une fois par session (invalidée par `setTmdbApiKey`). */
-let keyPromise: Promise<string | null> | null = null;
-const getKey = () => (keyPromise ??= tmdbKeyStore.get());
+let keyPromise: Promise<{ key: string; source: TmdbKeySource } | null> | null = null;
+const resolveKey = () =>
+  (keyPromise ??= tmdbKeyStore
+    .get()
+    .catch(() => null)
+    .then((custom) => {
+      if (custom?.trim()) return { key: custom.trim(), source: 'custom' as const };
+      return DEFAULT_TMDB_API_KEY ? { key: DEFAULT_TMDB_API_KEY, source: 'default' as const } : null;
+    }));
+const getKey = async () => (await resolveKey())?.key ?? null;
+
+/** Origine de la clé active : personnalisée, intégrée par défaut, ou aucune. */
+export async function getTmdbKeySource(): Promise<TmdbKeySource | null> {
+  return (await resolveKey())?.source ?? null;
+}
 
 export async function setTmdbApiKey(key: string | null) {
   await tmdbKeyStore.set(key);
