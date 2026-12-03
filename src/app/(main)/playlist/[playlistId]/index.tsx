@@ -138,16 +138,27 @@ export default function PlaylistCategoriesScreen() {
             options={kinds.map((k) => ({ value: k, label: CONTENT_KIND_LABELS[k] }))}
           />
         ) : null}
-        <View style={styles.toolbarActions}>
-          <Button label="↻ Actualiser" variant="secondary" onPress={refresh} />
+        <View style={[styles.toolbarActions, !isTV && styles.toolbarActionsMobile]}>
+          <Button
+            label="↻ Actualiser"
+            variant="secondary"
+            onPress={refresh}
+            style={!isTV && styles.actionMobile}
+          />
           <Button
             label="✏️ Modifier"
             variant="secondary"
             onPress={() =>
               router.push({ pathname: '/playlist/[playlistId]/edit', params: { playlistId } })
             }
+            style={!isTV && styles.actionMobile}
           />
-          <Button label="Supprimer" variant="ghost" onPress={confirmDelete} />
+          <Button
+            label="🗑 Supprimer"
+            variant="ghost"
+            onPress={confirmDelete}
+            style={!isTV && [styles.actionMobile, styles.deleteMobile]}
+          />
         </View>
       </View>
 
@@ -203,10 +214,12 @@ export default function PlaylistCategoriesScreen() {
                   accessibilityLabel={`${item.name}${locked ? ', verrouillée' : ''}`}
                   style={styles.rowMain}
                 >
-                  <Text style={styles.rowTitle} numberOfLines={1}>
-                    {locked ? '🔒 ' : ''}
-                    {item.name}
-                  </Text>
+                  <View style={styles.rowTitleBox}>
+                    <Text style={styles.rowTitle} numberOfLines={1} ellipsizeMode="tail">
+                      {locked ? '🔒 ' : ''}
+                      {item.name}
+                    </Text>
+                  </View>
                   {autoDetected ? <Text style={styles.autoBadge}>Adulte détecté</Text> : null}
                 </Focusable>
                 <Focusable
@@ -241,7 +254,22 @@ const styles = StyleSheet.create({
   },
   toolbarActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
+  },
+  // Mobile : les 3 boutons se partagent toute la largeur, sans jamais déborder.
+  toolbarActionsMobile: {
+    width: '100%',
+    flexWrap: 'nowrap',
+  },
+  actionMobile: {
+    flex: 1,
+    paddingHorizontal: 6,
+    minHeight: 44,
+  },
+  deleteMobile: {
+    borderWidth: 1,
+    borderColor: colors.surfaceAlt,
   },
   meta: {
     color: colors.textMuted,
@@ -263,6 +291,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   row: {
+    width: '100%',
     height: ROW_HEIGHT,
     marginBottom: 8,
     flexDirection: 'row',
@@ -270,6 +299,7 @@ const styles = StyleSheet.create({
   },
   rowMain: {
     flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -277,19 +307,25 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 16,
   },
-  rowTitle: {
+  rowTitleBox: {
     flex: 1,
+    minWidth: 0,
+  },
+  rowTitle: {
+    flexShrink: 1,
     color: colors.text,
     fontSize: 17,
     fontWeight: '600',
   },
   autoBadge: {
+    flexShrink: 0,
     color: colors.warning,
     fontSize: 12,
     fontWeight: '700',
   },
   lockButton: {
     width: ROW_HEIGHT,
+    flexShrink: 0,
     borderRadius: 12,
     backgroundColor: colors.surface,
     alignItems: 'center',

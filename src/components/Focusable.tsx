@@ -29,6 +29,21 @@ export interface FocusableProps extends Omit<PressableProps, 'style' | 'children
  * télécommande (bordure lumineuse + zoom). Les événements de focus ne se
  * produisent qu'avec un D-Pad ou un clavier, donc aucun effet en tactile.
  */
+/**
+ * Propriétés de placement à reporter sur le Pressable extérieur : sans elles,
+ * un `flex: 1` passé en style ne s'appliquait qu'à la vue intérieure et le
+ * Pressable se rétractait à la largeur de son contenu (texte masqué en ligne).
+ */
+function outerLayout(style: StyleProp<ViewStyle>): ViewStyle | undefined {
+  const flat = StyleSheet.flatten(style);
+  if (!flat) return undefined;
+  const { flex, flexGrow, flexShrink, flexBasis, alignSelf } = flat;
+  if (flex === undefined && flexGrow === undefined && flexShrink === undefined && flexBasis === undefined && alignSelf === undefined) {
+    return undefined;
+  }
+  return { flex, flexGrow, flexShrink, flexBasis, alignSelf, minWidth: 0 };
+}
+
 export function Focusable({
   style,
   focusedStyle,
@@ -52,6 +67,7 @@ export function Focusable({
       accessibilityRole="button"
       accessibilityState={{ disabled: !!disabled }}
       {...pressableProps}
+      style={outerLayout(style)}
       onFocus={(e) => {
         setFocused(true);
         animate(focusScale);

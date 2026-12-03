@@ -196,6 +196,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   row: {
+    width: '100%',
     marginBottom: 8,
     flexDirection: 'row',
     gap: 8,
@@ -231,14 +232,16 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   favButton: {
-    width: ITEM_ROW_HEIGHT,
+    // Compact : laisse le maximum de largeur au nom de la chaîne.
+    width: 48,
+    flexShrink: 0,
     borderRadius: 12,
     backgroundColor: colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
   favIcon: {
-    fontSize: 24,
+    fontSize: 20,
     color: colors.focus,
   },
 });
