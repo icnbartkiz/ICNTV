@@ -17,12 +17,12 @@ import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { VpnBadge } from '@/components/VpnBadge';
 import { HeroBanner } from '@/components/home/HeroBanner';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
-import { useRailExpanded } from '@/components/navigation/railState';
 import { SurpriseModal } from '@/components/home/SurpriseModal';
 import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { useHomeFeed } from '@/hooks/useHomeFeed';
 import { useVpnStatus } from '@/hooks/useVpnStatus';
+import { setSearchMode } from '@/services/ai/aiSearchStore';
 import { getDetails, type DiscoveryItem, type Suggestion } from '@/services/discovery';
 import { formatRating, resolveRating } from '@/services/ratings';
 import { toggleFavorite } from '@/storage/libraryRepository';
@@ -51,7 +51,6 @@ export default function HomeScreen() {
   const vpn = useVpnStatus();
   const feed = useHomeFeed(profile.id);
   /** Rail latéral TV ouvert : carrousel en pause, aucun vol de focus. */
-  const railOpen = useRailExpanded();
   const { catalog, library, rows, reloadLibrary } = feed;
 
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
@@ -137,7 +136,10 @@ export default function HomeScreen() {
   };
 
   const openSearch = () => router.navigate('/search');
-  const openAiSearch = () => router.navigate({ pathname: '/search', params: { mode: 'ai' } });
+  const openAiSearch = () => {
+    setSearchMode('ai');
+    router.navigate({ pathname: '/search', params: { mode: 'ai' } });
+  };
 
   // --- Auto-scroll vertical (TV) : la ligne focalisée remonte vers le centre ----------
 
@@ -317,14 +319,14 @@ export default function HomeScreen() {
             source={heroFromTrending ? 'trending' : 'latest'}
             isTV={isTV}
             height={heroHeight}
-            paused={!idle || !screenFocused || surpriseOpen || railOpen}
+            paused={!idle || !screenFocused || surpriseOpen}
             inList={inList}
             onPlay={play}
             onInfo={openDetail}
             onToggleList={(d) => void toggleList(d)}
             onSurprise={() => setSurpriseOpen(true)}
             onFocusHero={scrollToTop}
-            takeInitialFocus={initialFocus && !railOpen}
+            takeInitialFocus={initialFocus}
           />
         ) : feed.loading && playlists.length > 0 ? (
           <View style={[styles.placeholder, { height: heroHeight * 0.6 }]}>
@@ -345,7 +347,7 @@ export default function HomeScreen() {
               <Button
                 label="＋ Ajouter une playlist"
                 onPress={() => router.push('/playlist/add')}
-                hasTVPreferredFocus={initialFocus && !railOpen}
+                hasTVPreferredFocus={initialFocus}
               />
             </View>
           </View>

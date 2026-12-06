@@ -44,16 +44,16 @@ function noteFailure(model: string, error: unknown) {
 
 export type AiKeySource = 'custom' | 'default' | 'none';
 
-let keyPromise: Promise<{ key: string; source: AiKeySource }> | null = null;
-const resolveKey = () =>
-  (keyPromise ??= aiKeyStore
-    .get()
-    .catch(() => null)
-    .then((custom) =>
-      custom?.trim()
-        ? { key: custom.trim(), source: 'custom' as const }
-        : { key: DEFAULT_AI_API_KEY, source: DEFAULT_AI_API_KEY ? ('default' as const) : ('none' as const) },
-    ));
+/**
+ * Clé relue à CHAQUE appel (pas de cache) : une clé saisie ou supprimée dans
+ * les Paramètres est prise en compte immédiatement. Ordre : SecureStore, puis
+ * `EXPO_PUBLIC_AI_API_KEY` (inlinée au build), sinon aucune.
+ */
+async function resolveKey(): Promise<{ key: string; source: AiKeySource }> {
+  const custom = (await aiKeyStore.get().catch(() => null))?.trim();
+  if (custom) return { key: custom, source: 'custom' };
+  return { key: DEFAULT_AI_API_KEY, source: DEFAULT_AI_API_KEY ? 'default' : 'none' };
+}
 
 export interface AiKeyInfo {
   source: AiKeySource;
@@ -71,7 +71,6 @@ export async function getAiKeyInfo(): Promise<AiKeyInfo> {
 /** Enregistre une clé personnalisée, ou `null` pour revenir à la clé intégrée. */
 export async function setAiApiKey(key: string | null) {
   await aiKeyStore.set(key?.trim() || null);
-  keyPromise = null;
 }
 
 // --- Appel Gemini ----------------------------------------------------------------------

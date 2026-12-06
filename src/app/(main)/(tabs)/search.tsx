@@ -8,6 +8,7 @@ import { LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
 import { AiSearchPanel } from '@/components/search/AiSearchPanel';
+import { runAiSearch, setSearchMode, useAiSearchStore, type SearchMode } from '@/services/ai/aiSearchStore';
 import { PeopleRow } from '@/components/search/PeopleRow';
 import { useActiveProfile } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
@@ -19,9 +20,8 @@ import { colors } from '@/theme';
 import { openDetail } from '@/utils/discoveryNavigation';
 import { openPlayer } from '@/utils/navigation';
 
-type SearchMode = 'text' | 'ai';
 const MODE_OPTIONS: { value: SearchMode; label: string }[] = [
-  { value: 'text', label: '🔍 Recherche' },
+  { value: 'standard', label: '🔍 Recherche' },
   { value: 'ai', label: '✨ Recherche IA' },
 ];
 
@@ -36,13 +36,14 @@ export default function SearchScreen() {
   const profile = useActiveProfile();
   const { isTV } = useDeviceType();
   const params = useLocalSearchParams<{ mode?: string; q?: string }>();
-  const [mode, setMode] = useState<SearchMode>(params.mode === 'ai' ? 'ai' : 'text');
-  // Ouverture depuis l'accueil avec `?mode=ai` : bascule même si l'écran était déjà monté.
-  const [lastParamMode, setLastParamMode] = useState(params.mode);
-  if (params.mode !== lastParamMode) {
-    setLastParamMode(params.mode);
-    if (params.mode === 'ai') setMode('ai');
-  }
+  // Mode verrouillé dans un store dédié : seul un appui sur un onglet le change.
+  const { searchMode: mode } = useAiSearchStore();
+  // Ouverture depuis l'accueil (`?mode=ai`, phrase optionnelle `q`).
+  useEffect(() => {
+    if (params.mode !== 'ai') return;
+    setSearchMode('ai');
+    if (params.q?.trim()) void runAiSearch(params.q);
+  }, [params.mode, params.q]);
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [sources, setSources] = useState<SearchSources | null>(null);
@@ -151,9 +152,9 @@ export default function SearchScreen() {
   return (
     <Screen edges={TAB_EDGES} contentStyle={styles.content}>
       {isTV ? <Text style={styles.tvTitle}>Recherche</Text> : null}
-      <SegmentedTabs options={MODE_OPTIONS} value={mode} onChange={setMode} />
+      <SegmentedTabs options={MODE_OPTIONS} value={mode} onChange={setSearchMode} changeOnFocus={false} />
       {mode === 'ai' ? (
-        <AiSearchPanel profileId={profile.id} sources={sources} isTV={isTV} initialQuery={params.q} />
+        <AiSearchPanel profileId={profile.id} sources={sources} isTV={isTV} />
       ) : (
         <>
         <TextField

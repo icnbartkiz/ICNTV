@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Focusable } from '@/components/Focusable';
@@ -13,9 +13,15 @@ import {
   formatMinutes,
   isEmptyFilters,
   type AiContentType,
-  type AiFilters,
 } from '@/services/ai/aiFilters';
-import { interpretQuery, type AiInterpretation } from '@/services/ai/aiSearchService';
+import {
+  runAiSearch,
+  setAiQuery,
+  setAiResults,
+  updateAiCriteria,
+  useAiSearchStore,
+  type AiStatus,
+} from '@/services/ai/aiSearchStore';
 import { applyAiFilters, wantsLive, type AiResults } from '@/services/ai/applyAiFilters';
 import { getDetails, type DiscoveryItem } from '@/services/discovery';
 import { loadLiveSchedules, type LiveSchedules } from '@/services/liveSearch';
@@ -47,59 +53,37 @@ interface AiSearchPanelProps {
   profileId: string;
   sources: SearchSources | null;
   isTV: boolean;
-  /** Phrase lancée à l'ouverture (ex. depuis l'accueil). */
-  initialQuery?: string;
+}
+
+/** Bandeau de diagnostic : appel en cours, mode utilisé, raison d'un repli, nombre de titres. */
+function statusBanner(status: AiStatus, total: number | null, applying: boolean): { text: string; tone: 'info' | 'ok' | 'warn' } | null {
+  if (status.phase === 'idle') return status.message ? { text: `ℹ️ ${status.message}`, tone: 'warn' } : null;
+  if (status.phase === 'analyzing') {
+    return {
+      text: status.via === 'gemini' ? '⏳ Analyse IA en cours via Gemini…' : '⏳ Analyse locale en cours (aucune clé IA configurée)…',
+      tone: 'info',
+    };
+  }
+  const count = applying || total === null ? 'filtrage en cours…' : `${total} titre${total > 1 ? 's' : ''} filtré${total > 1 ? 's' : ''}`;
+  const time = `${(status.durationMs / 1000).toFixed(1)} s`;
+  return status.source === 'gemini'
+    ? { text: `✨ Mode : Gemini IA (${status.model ?? 'modèle inconnu'}, ${time}) · ${count}`, tone: 'ok' }
+    : { text: `🧠 Mode : Analyse locale (raison : ${status.reason ?? 'inconnue'}) · ${count}`, tone: 'warn' };
 }
 
 /**
  * Recherche IA : phrase libre (clavier ou dictée vocale) → critères (Gemini,
  * sinon parseur local) → résultats dans les playlists autorisées du profil.
- * Les critères compris sont des puces modifiables ; lecture ou fiche en 1 clic.
+ * Tout l'état vit dans `aiSearchStore` : rien ici ne peut rebasculer l'écran
+ * vers la recherche standard.
  */
-export function AiSearchPanel({ profileId, sources, isTV, initialQuery }: AiSearchPanelProps) {
-  const [text, setText] = useState(initialQuery ?? '');
-  const [busy, setBusy] = useState(false);
-  const [interpretation, setInterpretation] = useState<AiInterpretation | null>(null);
-  const [filters, setFilters] = useState<AiFilters | null>(null);
-  /** Résultats, avec les entrées qui les ont produits (état « en cours » dérivé). */
-  const [applied, setApplied] = useState<{
-    filters: AiFilters;
-    sources: SearchSources;
-    schedules: LiveSchedules | null;
-    results: AiResults;
-  } | null>(null);
+export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) {
+  const { aiQuery: text, aiCriteria: filters, aiStatus: status, aiResults } = useAiSearchStore();
+  const busy = status.phase === 'analyzing';
+  const submit = (query: string) => void runAiSearch(query);
   const [loadedSchedules, setLoadedSchedules] = useState<{ sources: SearchSources; schedules: LiveSchedules } | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-
-  const submit = useCallback(async (query: string) => {
-    const q = query.trim();
-    if (q.length < 3) return;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setText(q);
-    setBusy(true);
-    try {
-      const result = await interpretQuery(q, controller.signal);
-      if (controller.signal.aborted) return;
-      setInterpretation(result);
-      setFilters(result.filters);
-    } catch {
-      // Requête annulée par une nouvelle recherche.
-    } finally {
-      if (abortRef.current === controller) setBusy(false);
-    }
-  }, []);
-
-  // Phrase reçue à l'ouverture (accueil « ✨ Recherche IA »).
-  const initialDone = useRef(false);
-  useEffect(() => {
-    if (initialDone.current || !initialQuery?.trim()) return;
-    initialDone.current = true;
-    void submit(initialQuery);
-  }, [initialQuery, submit]);
-
-  useEffect(() => () => abortRef.current?.abort(), []);
+  /** Entrées du dernier calcul (pour savoir si les résultats affichés sont à jour). */
+  const [appliedInputs, setAppliedInputs] = useState<{ sources: SearchSources; schedules: LiveSchedules | null } | null>(null);
 
   // Guide TV : chargé seulement si la recherche concerne le direct.
   const needLive = !!filters && wantsLive(filters);
@@ -116,22 +100,28 @@ export function AiSearchPanel({ profileId, sources, isTV, initialQuery }: AiSear
     };
   }, [needLive, sources]);
 
-  // Application des critères au catalogue autorisé.
+  // Application des critères au catalogue autorisé (résultat conservé dans le store).
   useEffect(() => {
     if (!filters || !sources) return;
     let active = true;
     applyAiFilters(sources.catalog, sources.channels, schedules, filters)
       .catch((): AiResults => ({ movies: [], series: [], channels: [] }))
-      .then((r) => active && setApplied({ filters, sources, schedules, results: r }));
+      .then((r) => {
+        if (!active) return;
+        setAiResults(filters, r);
+        setAppliedInputs({ sources, schedules });
+      });
     return () => {
       active = false;
     };
   }, [filters, sources, schedules]);
-  const results = applied && applied.filters === filters ? applied.results : null;
+  const results = aiResults && aiResults.criteria === filters ? aiResults.results : null;
   const applying =
-    !!filters && !!sources && (!applied || applied.filters !== filters || applied.sources !== sources || applied.schedules !== schedules);
+    !!filters &&
+    !!sources &&
+    (!results || (appliedInputs !== null && (appliedInputs.sources !== sources || appliedInputs.schedules !== schedules)));
 
-  const update = (patch: Partial<AiFilters>) => setFilters((f) => (f ? { ...f, ...patch } : f));
+  const update = updateAiCriteria;
 
   const chips: Chip[] = filters
     ? [
@@ -209,71 +199,76 @@ export function AiSearchPanel({ profileId, sources, isTV, initialQuery }: AiSear
     playNow(d, details, progress);
   };
 
-  const total = results ? results.movies.length + results.series.length + results.channels.length : 0;
+  const total = results ? results.movies.length + results.series.length + results.channels.length : null;
+  const banner = statusBanner(status, total, applying);
 
   return (
     <View style={styles.root}>
-      <TextField
-        label=""
-        value={text}
-        onChangeText={setText}
-        onSubmitEditing={() => void submit(text)}
-        placeholder="✨ Décrivez ce que vous voulez regarder…"
-        returnKeyType="search"
-        autoCapitalize="sentences"
-        autoCorrect
-        hasTVPreferredFocus={isTV}
-        accessibilityLabel="Recherche IA en langage naturel. Dictée vocale possible avec le micro du clavier ou de la télécommande."
-      />
-      <View style={styles.row}>
+      <View style={[styles.inputRow, !isTV && styles.inputColumn]}>
+        <TextField
+          label=""
+          value={text}
+          onChangeText={setAiQuery}
+          onSubmitEditing={(e) => submit(e.nativeEvent.text ?? text)}
+          submitBehavior="blurAndSubmit"
+          placeholder="✨ Décrivez ce que vous voulez regarder…"
+          returnKeyType="search"
+          enterKeyHint="search"
+          autoCapitalize="sentences"
+          autoCorrect
+          hasTVPreferredFocus={isTV}
+          containerStyle={isTV ? styles.inputFlex : undefined}
+          accessibilityLabel="Recherche IA en langage naturel. Dictée vocale possible avec le micro du clavier ou de la télécommande."
+        />
         <Focusable
-          onPress={() => void submit(text)}
-          disabled={busy || text.trim().length < 3}
-          focusScale={1.04}
-          accessibilityLabel="Lancer la recherche IA"
-          style={[styles.action, styles.actionPrimary]}
-        >
-          <Text style={styles.actionText}>{busy ? '…' : '✨ Rechercher'}</Text>
-        </Focusable>
-        <Text style={styles.micHint} numberOfLines={2}>
-          🎤 Dictée vocale : touche micro de la télécommande ou du clavier.
-        </Text>
+            onPress={() => submit(text)}
+            focusScale={1.04}
+            accessibilityLabel="Lancer la recherche IA"
+            style={[styles.action, styles.actionPrimary, styles.launch]}
+          >
+            {busy ? (
+              <ActivityIndicator color={colors.text} />
+            ) : (
+              <Text style={styles.launchText}>✨ Lancer la recherche IA</Text>
+            )}
+          </Focusable>
       </View>
+      <Text style={styles.micHint}>🎤 Dictée vocale : touche micro de la télécommande ou du clavier.</Text>
+
+      {banner ? (
+        <View
+          accessibilityLiveRegion="polite"
+          style={[styles.banner, banner.tone === 'ok' ? styles.bannerOk : banner.tone === 'warn' ? styles.bannerWarn : styles.bannerInfo]}
+        >
+          <Text style={styles.bannerText}>{banner.text}</Text>
+        </View>
+      ) : null}
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        {!filters && !busy ? (
-          <>
-            <Text style={styles.label}>Exemples</Text>
-            <View style={styles.chips}>
-              {AI_EXAMPLES.map((example) => (
-                <Focusable
-                  key={example}
-                  onPress={() => void submit(example)}
-                  focusScale={1.04}
-                  accessibilityLabel={`Exemple : ${example}`}
-                  style={styles.example}
-                >
-                  <Text style={styles.exampleText}>« {example} »</Text>
-                </Focusable>
-              ))}
-            </View>
-          </>
-        ) : null}
+        <Text style={styles.label}>Exemples</Text>
+        <View style={styles.chips}>
+          {AI_EXAMPLES.map((example) => (
+            <Focusable
+              key={example}
+              onPress={() => submit(example)}
+              focusScale={1.04}
+              accessibilityLabel={`Exemple : ${example}`}
+              style={styles.example}
+            >
+              <Text style={styles.exampleText}>« {example} »</Text>
+            </Focusable>
+          ))}
+        </View>
 
-        {busy ? <LoadingView label="L’IA analyse votre demande…" /> : null}
+        {busy ? <LoadingView label={status.via === 'gemini' ? 'Gemini analyse votre demande…' : 'Analyse locale…'} /> : null}
 
         {filters && !busy ? (
           <>
             <View style={styles.summary}>
               <Text style={styles.summaryText}>
-                {interpretation?.source === 'gemini' ? '✨ ' : '🧠 '}
+                {status.phase === 'done' && status.source === 'gemini' ? '✨ ' : '🧠 '}
                 {filters.explanation || describeFilters(filters)}
               </Text>
-              {interpretation?.source === 'local' ? (
-                <Text style={styles.warning}>
-                  Analyse hors-ligne (IA indisponible{interpretation.warning ? ` : ${interpretation.warning}` : ''}).
-                </Text>
-              ) : null}
             </View>
             <Text style={styles.label}>Critères compris · touchez une puce pour la retirer (🎯 change le type)</Text>
             <View style={styles.chips}>
@@ -409,9 +404,52 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   micHint: {
-    flex: 1,
     color: colors.textMuted,
     fontSize: 13,
+  },
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  inputColumn: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+  },
+  inputFlex: {
+    flex: 1,
+  },
+  launch: {
+    minHeight: 50,
+    paddingHorizontal: 20,
+  },
+  launchText: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  banner: {
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+  },
+  bannerInfo: {
+    backgroundColor: 'rgba(79,70,229,0.18)',
+    borderColor: colors.primary,
+  },
+  bannerOk: {
+    backgroundColor: 'rgba(16,185,129,0.15)',
+    borderColor: colors.success,
+  },
+  bannerWarn: {
+    backgroundColor: 'rgba(245,158,11,0.15)',
+    borderColor: colors.warning,
+  },
+  bannerText: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '600',
   },
   scroll: {
     flex: 1,

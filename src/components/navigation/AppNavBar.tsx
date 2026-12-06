@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { BackHandler, Platform, StyleSheet, Text, ToastAndroid, View } from 'react-native';
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
 
@@ -7,24 +7,24 @@ import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { useProfiles } from '@/context/ProfileContext';
 import { colors } from '@/theme';
 
-import { setRailExpanded } from './railState';
-
 export type TabName = 'home' | 'search' | 'live' | 'movies' | 'series' | 'playlists' | 'settings';
 
 interface NavItem {
   name: TabName;
   icon: string;
   label: string;
+  /** Libellé court, toujours visible sous l'icône du rail TV. */
+  short: string;
 }
 
 const ITEMS: Record<TabName, NavItem> = {
-  home: { name: 'home', icon: '🏠', label: 'À la une' },
-  search: { name: 'search', icon: '🔍', label: 'Recherche' },
-  live: { name: 'live', icon: '📺', label: 'Direct' },
-  movies: { name: 'movies', icon: '🎬', label: 'Films' },
-  series: { name: 'series', icon: '🎞️', label: 'Séries' },
-  playlists: { name: 'playlists', icon: '📂', label: 'Playlists' },
-  settings: { name: 'settings', icon: '⚙️', label: 'Paramètres' },
+  home: { name: 'home', icon: '🏠', label: 'À la une', short: 'Accueil' },
+  search: { name: 'search', icon: '🔍', label: 'Recherche', short: 'Recherche' },
+  live: { name: 'live', icon: '📺', label: 'Direct', short: 'Direct' },
+  movies: { name: 'movies', icon: '🎬', label: 'Films', short: 'Films' },
+  series: { name: 'series', icon: '🎞️', label: 'Séries', short: 'Séries' },
+  playlists: { name: 'playlists', icon: '📂', label: 'Playlists', short: 'Listes' },
+  settings: { name: 'settings', icon: '⚙️', label: 'Paramètres', short: 'Réglages' },
 };
 
 /** Mobile : 5 destinations clés (Playlists / Paramètres sont en haut à droite). */
@@ -32,11 +32,9 @@ const MOBILE_ORDER: TabName[] = ['home', 'live', 'movies', 'series', 'search'];
 /** Android TV : rail latéral complet. */
 const TV_ORDER: TabName[] = ['home', 'search', 'live', 'movies', 'series', 'playlists', 'settings'];
 
-const RAIL_COLLAPSED = 64;
-const RAIL_EXPANDED = 250;
+/** Largeur fixe et permanente du rail TV : aucun re-layout au focus. */
+const RAIL_WIDTH = 84;
 const EXIT_DELAY_MS = 2000;
-const RAIL_DEBOUNCE_MS = 100;
-
 interface AppNavBarProps extends BottomTabBarProps {
   isTV: boolean;
   /** Les onglets sont l'écran affiché (pas de fiche / lecteur par-dessus). */
@@ -45,7 +43,7 @@ interface AppNavBarProps extends BottomTabBarProps {
 
 /**
  * Navigation principale : barre inférieure (mobile, safe area incluse) ou rail
- * latéral rétractable (Android TV, accessible par la flèche Gauche). Gère aussi
+ * latéral de largeur fixe (Android TV, accessible par la flèche Gauche). Gère aussi
  * le bouton Retour sur les onglets : onglet précédent, puis « À la une », puis
  * « Appuyez encore pour quitter ».
  */
@@ -130,6 +128,12 @@ export function AppNavBar({ state, emitter, navigateToTab, insets, isTV, active 
 
 // --- Rail Android TV ---------------------------------------------------------------
 
+/**
+ * Rail de largeur fixe (84 px) : icône + libellé court toujours visibles. Le
+ * focus ne change ni la largeur ni la hauteur d'un élément (fond, bordure et
+ * zoom de l'icône seulement) : aucun re-layout, donc aucune perte de focus.
+ * Aucun élément n'a `hasTVPreferredFocus` : le focus initial va au contenu.
+ */
 function TvRail({
   current,
   onSelect,
@@ -143,44 +147,17 @@ function TvRail({
   profileAvatar?: { emoji: string; color: string };
   profileName?: string;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const collapseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Élément du rail ayant le focus (null : focus dans le contenu). */
-  const focusedKey = useRef<string | null>(null);
-
-  // Ouverture / fermeture du rail entier, avec un debounce de 100 ms : passer
-  // d'un élément à l'autre (blur puis focus, dans un ordre quelconque) ne
-  // referme jamais le rail. Il ne se replie que si le focus a quitté le rail.
-  const onItemFocus = (key: string) => {
-    focusedKey.current = key;
-    if (collapseTimer.current) clearTimeout(collapseTimer.current);
-    setExpanded(true);
-  };
-  const onItemBlur = (key: string) => {
-    if (focusedKey.current === key) focusedKey.current = null;
-    if (collapseTimer.current) clearTimeout(collapseTimer.current);
-    collapseTimer.current = setTimeout(() => {
-      if (focusedKey.current === null) setExpanded(false);
-    }, RAIL_DEBOUNCE_MS);
-  };
-
-  useEffect(() => {
-    setRailExpanded(expanded);
-  }, [expanded]);
-  useEffect(
-    () => () => {
-      if (collapseTimer.current) clearTimeout(collapseTimer.current);
-      setRailExpanded(false);
-    },
-    [],
-  );
-
-  const row = (key: string, icon: ReactNode, label: string, selected: boolean, onPress: () => void) => (
+  const row = (
+    key: string,
+    icon: (focused: boolean) => ReactNode,
+    short: string,
+    label: string,
+    selected: boolean,
+    onPress: () => void,
+  ) => (
     <Focusable
       key={key}
       onPress={onPress}
-      onFocus={() => onItemFocus(key)}
-      onBlur={() => onItemBlur(key)}
       focusScale={1}
       accessibilityRole="tab"
       accessibilityState={{ selected }}
@@ -188,36 +165,43 @@ function TvRail({
       style={[styles.railItem, selected && styles.railItemActive]}
       focusedStyle={styles.railItemFocused}
     >
-      {selected ? <View style={styles.railAccent} /> : null}
-      <View style={styles.railIconBox}>{icon}</View>
-      {expanded ? (
-        <Text style={[styles.railLabel, selected && styles.railLabelActive]} numberOfLines={1}>
-          {label}
-        </Text>
-      ) : null}
+      {({ focused }) => (
+        <>
+          {selected ? <View style={styles.railAccent} /> : null}
+          <View style={[styles.railIconBox, focused && styles.railIconFocused]}>{icon(focused)}</View>
+          <Text
+            style={[styles.railLabel, selected && styles.railLabelActive, focused && styles.railLabelFocused]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.8}
+          >
+            {short}
+          </Text>
+        </>
+      )}
     </Focusable>
   );
 
   return (
-    <View style={styles.railSlot}>
-      <View style={[styles.rail, { width: expanded ? RAIL_EXPANDED : RAIL_COLLAPSED }, expanded && styles.railExpanded]}>
-        <Text style={styles.brand}>{expanded ? 'ICNTV' : 'IC'}</Text>
-        <View style={styles.railItems}>
-          {TV_ORDER.map((name) => {
-            const item = ITEMS[name];
-            return row(
-              name,
-              <Text style={[styles.railIcon, current !== name && styles.dimmed]}>{item.icon}</Text>,
-              item.label,
-              current === name,
-              () => onSelect(name),
-            );
-          })}
-        </View>
+    <View style={styles.rail}>
+      <Text style={styles.brand}>ICNTV</Text>
+      <View style={styles.railItems}>
+        {TV_ORDER.map((name) => {
+          const item = ITEMS[name];
+          return row(
+            name,
+            (focused) => <Text style={[styles.railIcon, current !== name && !focused && styles.dimmed]}>{item.icon}</Text>,
+            item.short,
+            item.label,
+            current === name,
+            () => onSelect(name),
+          );
+        })}
         {row(
           'profile',
-          profileAvatar ? <ProfileAvatar avatar={profileAvatar} size={34} /> : <Text style={styles.railIcon}>👤</Text>,
-          profileName ? `Profil · ${profileName}` : 'Changer de profil',
+          () => (profileAvatar ? <ProfileAvatar avatar={profileAvatar} size={28} /> : <Text style={styles.railIcon}>👤</Text>),
+          'Profil',
+          profileName ? `Profil ${profileName} : changer de profil` : 'Changer de profil',
           false,
           onProfile,
         )}
@@ -267,48 +251,33 @@ const styles = StyleSheet.create({
     backgroundColor: '#00D2FF',
   },
   // TV
-  railSlot: {
-    width: RAIL_COLLAPSED,
-    zIndex: 20,
-    elevation: 20,
-  },
   rail: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    left: 0,
-    paddingVertical: 24,
+    width: RAIL_WIDTH,
+    flexShrink: 0,
+    paddingVertical: 14,
     paddingHorizontal: 6,
-    gap: 18,
+    gap: 8,
     backgroundColor: colors.background,
     borderRightWidth: 1,
     borderRightColor: colors.border,
   },
-  railExpanded: {
-    backgroundColor: 'rgba(11,15,25,0.97)',
-    shadowColor: '#000',
-    shadowOpacity: 0.6,
-    shadowRadius: 24,
-    elevation: 24,
-  },
   brand: {
     color: '#00D2FF',
-    fontSize: 16,
+    fontSize: 11,
     fontWeight: '900',
-    letterSpacing: 3,
+    letterSpacing: 1,
     textAlign: 'center',
   },
   railItems: {
     flex: 1,
-    gap: 6,
+    gap: 4,
     justifyContent: 'center',
   },
   railItem: {
-    flexDirection: 'row',
+    height: 58,
     alignItems: 'center',
-    gap: 12,
-    height: 52,
-    paddingHorizontal: 6,
+    justifyContent: 'center',
+    gap: 2,
     borderRadius: 12,
   },
   railItemActive: {
@@ -320,27 +289,36 @@ const styles = StyleSheet.create({
   railAccent: {
     position: 'absolute',
     left: -6,
-    top: 10,
-    bottom: 10,
+    top: 12,
+    bottom: 12,
     width: 4,
     borderRadius: 2,
     backgroundColor: '#00D2FF',
   },
   railIconBox: {
-    width: 40,
+    height: 30,
     alignItems: 'center',
+    justifyContent: 'center',
+  },
+  railIconFocused: {
+    transform: [{ scale: 1.18 }],
   },
   railIcon: {
-    fontSize: 24,
+    fontSize: 22,
   },
   railLabel: {
-    flex: 1,
+    alignSelf: 'stretch',
+    textAlign: 'center',
     color: colors.textMuted,
-    fontSize: 18,
+    fontSize: 11,
     fontWeight: '600',
   },
   railLabelActive: {
     color: colors.text,
+    fontWeight: '800',
+  },
+  railLabelFocused: {
+    color: colors.focus,
     fontWeight: '800',
   },
 });

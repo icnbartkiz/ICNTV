@@ -99,6 +99,9 @@ export interface TmdbCredit {
   poster_path: string | null;
   popularity: number;
   vote_average?: number;
+  vote_count?: number;
+  genre_ids?: number[];
+  episode_count?: number;
   character?: string;
   job?: string;
 }
@@ -248,6 +251,68 @@ export async function getTmdbCombinedCredits(id: number | string) {
     { language: LANGUAGE },
   );
   return { cast: data.cast ?? [], crew: data.crew ?? [] };
+}
+
+/** Talk-shows (10767), journaux / infos (10763), télé-réalité (10764). */
+const NON_FICTION_TV_GENRES = new Set([10767, 10763, 10764]);
+/** Documentaire : une série sans personnage y est une apparition, pas un rôle. */
+const DOCUMENTARY_GENRE = 99;
+/** Apparitions en tant que soi-même (« Self », « Himself - Guest », « (archive footage) »…). */
+const SELF_CHARACTER = /\b(self|himself|herself|themselves|myself|guest|archive footage|lui[- ]m[eê]me|elle[- ]m[eê]me)\b/i;
+
+export interface FilmographyCredit extends TmdbCredit {
+  /** Personnages (plusieurs rôles dans une même œuvre fusionnés) ou « Réalisation ». */
+  roles: string[];
+}
+
+/** Clé unique d'une œuvre TMDB. */
+export const filmographyKey = (c: Pick<TmdbCredit, 'media_type' | 'id'>) => `${c.media_type}-${c.id}`;
+
+/** Vrai rôle de fiction (ni talk-show / info / télé-réalité, ni apparition « soi-même »). */
+export function isActingCredit(c: TmdbCredit): boolean {
+  if (c.media_type !== 'movie' && c.media_type !== 'tv') return false;
+  const genres = c.genre_ids ?? [];
+  if (genres.some((g) => NON_FICTION_TV_GENRES.has(g))) return false;
+  const character = c.character?.trim() ?? '';
+  if (character && SELF_CHARACTER.test(character)) return false;
+  if (!character && c.media_type === 'tv' && (genres.length === 0 || genres.includes(DOCUMENTARY_GENRE))) return false;
+  return true;
+}
+
+/** Notoriété : nombre de votes (œuvres majeures) puis popularité du moment. */
+export const notorietyScore = (c: Pick<TmdbCredit, 'vote_count' | 'popularity'>) =>
+  Math.log10((c.vote_count ?? 0) + 1) * 2 + Math.log10((c.popularity ?? 0) + 1);
+
+/**
+ * Filmographie d'une personne : crédits `cast` uniquement (plus la réalisation
+ * / création pour un réalisateur), émissions non fictives et apparitions
+ * « soi-même » exclues, dédoublonnée par `${media_type}-${id}` et triée par
+ * notoriété décroissante.
+ */
+export function buildFilmography(cast: TmdbCredit[], crew: TmdbCredit[] = []): FilmographyCredit[] {
+  const byKey = new Map<string, FilmographyCredit>();
+  const add = (c: TmdbCredit, roles: string[]) => {
+    const key = filmographyKey(c);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { ...c, roles: [...new Set(roles)] });
+      return;
+    }
+    for (const r of roles) if (!existing.roles.includes(r)) existing.roles.push(r);
+    // Garde les compteurs les plus complets entre les doublons.
+    existing.vote_count = Math.max(existing.vote_count ?? 0, c.vote_count ?? 0);
+    existing.popularity = Math.max(existing.popularity ?? 0, c.popularity ?? 0);
+  };
+  for (const c of cast) {
+    if (!isActingCredit(c)) continue;
+    add(c, (c.character ?? '').split(/\s*\/\s*/).map((r) => r.trim()).filter(Boolean));
+  }
+  for (const c of crew) {
+    if (c.job !== 'Director' && c.job !== 'Creator') continue;
+    if (!isActingCredit({ ...c, character: 'role' })) continue;
+    add(c, [c.job === 'Director' ? 'Réalisation' : 'Création']);
+  }
+  return [...byKey.values()].sort((a, b) => notorietyScore(b) - notorietyScore(a));
 }
 
 async function search(kind: 'movie' | 'tv', title: string, year?: number) {

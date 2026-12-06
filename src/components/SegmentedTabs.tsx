@@ -14,6 +14,11 @@ interface SegmentedTabsProps<T extends string> {
   onChange: (value: T) => void;
   /** Donne le focus initial à l'onglet actif (TV). */
   hasTVPreferredFocus?: boolean;
+  /**
+   * Changer d'onglet dès le focus D-Pad (défaut). À désactiver quand un focus
+   * involontaire (clavier virtuel qui se ferme…) ne doit jamais changer d'onglet.
+   */
+  changeOnFocus?: boolean;
 }
 
 /**
@@ -25,6 +30,7 @@ export function SegmentedTabs<T extends string>({
   value,
   onChange,
   hasTVPreferredFocus,
+  changeOnFocus = true,
 }: SegmentedTabsProps<T>) {
   return (
     <View style={styles.row} accessibilityRole="tablist">
@@ -37,7 +43,7 @@ export function SegmentedTabs<T extends string>({
             accessibilityState={{ selected: active }}
             hasTVPreferredFocus={hasTVPreferredFocus && active}
             onPress={() => onChange(option.value)}
-            onFocus={() => onChange(option.value)}
+            onFocus={changeOnFocus ? () => onChange(option.value) : undefined}
             focusScale={1}
             style={[styles.tab, active && styles.tabActive]}
           >

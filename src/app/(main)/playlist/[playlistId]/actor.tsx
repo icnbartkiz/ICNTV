@@ -11,11 +11,14 @@ import { useActiveProfile } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { findPersonInCatalog, loadDiscoveryCatalog, type DiscoveryItem } from '@/services/discovery';
 import {
+  buildFilmography,
+  filmographyKey,
   getTmdbCombinedCredits,
   getTmdbPerson,
   hasTmdbKey,
   searchTmdbPerson,
   tmdbImage,
+  type FilmographyCredit,
   type TmdbCredit,
   type TmdbPerson,
 } from '@/services/metadata/tmdb';
@@ -29,14 +32,13 @@ import { goBack } from '@/utils/navigation';
 type Params = { playlistId: string; name: string; tmdbId?: string; photo?: string };
 type SortMode = 'popularity' | 'date';
 
-interface Credit extends TmdbCredit {
-  roles: string[];
-}
+type Credit = FilmographyCredit;
 
 interface ActorData {
   person: TmdbPerson | null;
+  /** Filmographie nettoyée, déjà triée par notoriété décroissante. */
   credits: Credit[];
-  /** Correspondances crédit TMDB -> titre disponible (toutes playlists du profil). */
+  /** Correspondances crédit TMDB (`movie:123`) -> titre disponible (toutes playlists du profil). */
   creditMatches: Map<string, DiscoveryItem>;
   /** Tous les titres disponibles où la personne apparaît. */
   available: DiscoveryItem[];
@@ -46,23 +48,8 @@ interface ActorData {
   tmdbError?: string;
 }
 
-const creditKey = (c: TmdbCredit) => `${c.media_type}:${c.id}`;
-
-/** Fusionne rôles multiples (acteur + réalisateur…) d'une même œuvre. */
-function dedupeCredits(cast: TmdbCredit[], crew: TmdbCredit[]): Credit[] {
-  const byKey = new Map<string, Credit>();
-  for (const c of [...cast, ...crew.filter((k) => k.job === 'Director' || k.job === 'Creator')]) {
-    if (c.media_type !== 'movie' && c.media_type !== 'tv') continue;
-    const role = c.character ? c.character : c.job === 'Director' ? 'Réalisation' : c.job ? 'Création' : '';
-    const existing = byKey.get(creditKey(c));
-    if (existing) {
-      if (role && !existing.roles.includes(role)) existing.roles.push(role);
-    } else {
-      byKey.set(creditKey(c), { ...c, roles: role ? [role] : [] });
-    }
-  }
-  return [...byKey.values()];
-}
+/** Clé utilisée par `findPersonInCatalog` pour les correspondances. */
+const matchKey = (c: TmdbCredit) => `${c.media_type}:${c.id}`;
 
 const creditYear = (c: TmdbCredit) => parseYear(c.release_date || c.first_air_date);
 
@@ -91,7 +78,12 @@ export default function ActorDetailScreen() {
           if (id) {
             const [details, combined] = await Promise.all([getTmdbPerson(id), getTmdbCombinedCredits(id)]);
             person = details;
-            credits = dedupeCredits(combined.cast, combined.crew);
+            // Rôles uniquement (plus réalisation / création pour un réalisateur),
+            // sans talk-shows, journaux, télé-réalité ni apparitions « soi-même ».
+            credits = buildFilmography(
+              combined.cast,
+              details.known_for_department === 'Directing' ? combined.crew : [],
+            );
           }
         } catch (e) {
           tmdbError = e instanceof Error ? e.message : 'TMDB indisponible';
@@ -128,7 +120,8 @@ export default function ActorDetailScreen() {
 
   const sortedCredits = useMemo(() => {
     const list = [...(data?.credits ?? [])];
-    if (sort === 'popularity') return list.sort((a, b) => b.popularity - a.popularity);
+    // « Popularité » : ordre de notoriété calculé par buildFilmography (votes + popularité).
+    if (sort === 'popularity') return list;
     return list.sort((a, b) => (creditYear(b) ?? 0) - (creditYear(a) ?? 0));
   }, [data?.credits, sort]);
 
@@ -251,13 +244,13 @@ export default function ActorDetailScreen() {
           <FlatList
             horizontal
             data={sortedCredits}
-            keyExtractor={creditKey}
+            keyExtractor={filmographyKey}
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.row}
             initialNumToRender={8}
             windowSize={5}
             renderItem={({ item: c }) => {
-              const match = data.creditMatches.get(creditKey(c));
+              const match = data.creditMatches.get(matchKey(c));
               const playable = match;
               const year = creditYear(c);
               return (
@@ -265,7 +258,7 @@ export default function ActorDetailScreen() {
                   variant="poster"
                   isTV={isTV}
                   title={c.title ?? c.name ?? ''}
-                  subtitle={[year, c.media_type === 'tv' ? 'Série' : null, c.roles[0]].filter(Boolean).join(' · ')}
+                  subtitle={[year, c.media_type === 'tv' ? 'Série' : null, c.roles.join(' / ')].filter(Boolean).join(' · ')}
                   imageUri={tmdbImage(c.poster_path, 'w342')}
                   color={colors.surface}
                   badge={playable ? 'Disponible' : undefined}
