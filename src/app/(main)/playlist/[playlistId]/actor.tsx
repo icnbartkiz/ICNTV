@@ -9,10 +9,7 @@ import { SegmentedTabs } from '@/components/SegmentedTabs';
 import { ErrorView, LoadingView } from '@/components/StateViews';
 import { useActiveProfile } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
-import { useParentalControl } from '@/hooks/useParentalControl';
-import { usePinPrompt } from '@/hooks/usePinPrompt';
-import { getCategories } from '@/services/catalog';
-import { findByLocalCast, getMediaIndex, matchCredit, type IndexedMedia } from '@/services/mediaIndex';
+import { findPersonInCatalog, loadDiscoveryCatalog, type DiscoveryItem } from '@/services/discovery';
 import {
   getTmdbCombinedCredits,
   getTmdbPerson,
@@ -22,13 +19,13 @@ import {
   type TmdbCredit,
   type TmdbPerson,
 } from '@/services/metadata/tmdb';
-import { getPlaylist } from '@/storage/playlistRepository';
 import { colors } from '@/theme';
-import type { Category, Playlist } from '@/types/models';
+import { openDetail } from '@/utils/discoveryNavigation';
 import { formatDate } from '@/utils/format';
 import { parseYear } from '@/utils/mediaTitle';
-import { goBack, openMediaDetail } from '@/utils/navigation';
+import { goBack } from '@/utils/navigation';
 
+/** `playlistId` : playlist d'origine (mise en avant), ou `all` depuis la recherche globale. */
 type Params = { playlistId: string; name: string; tmdbId?: string; photo?: string };
 type SortMode = 'popularity' | 'date';
 
@@ -37,14 +34,14 @@ interface Credit extends TmdbCredit {
 }
 
 interface ActorData {
-  playlist: Playlist;
   person: TmdbPerson | null;
   credits: Credit[];
-  /** Correspondances crédit TMDB -> élément de la playlist. */
-  creditMatches: Map<string, IndexedMedia>;
-  /** Tous les éléments de la playlist où la personne apparaît. */
-  available: IndexedMedia[];
-  categories: Map<string, Category>;
+  /** Correspondances crédit TMDB -> titre disponible (toutes playlists du profil). */
+  creditMatches: Map<string, DiscoveryItem>;
+  /** Tous les titres disponibles où la personne apparaît. */
+  available: DiscoveryItem[];
+  /** Plusieurs playlists : nom de la playlist affiché sur les cartes. */
+  multiPlaylist: boolean;
   tmdbEnabled: boolean;
   tmdbError?: string;
 }
@@ -73,8 +70,6 @@ export default function ActorDetailScreen() {
   const p = useLocalSearchParams<Params>();
   const profile = useActiveProfile();
   const { isTV } = useDeviceType();
-  const { askPin, pinPrompt } = usePinPrompt();
-  const parental = useParentalControl(p.playlistId, askPin);
 
   const [data, setData] = useState<ActorData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -84,14 +79,8 @@ export default function ActorDetailScreen() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const playlist = await getPlaylist(profile.id, p.playlistId);
-      if (!playlist) throw new Error('Playlist introuvable.');
-      const [index, vodCats, seriesCats, tmdbEnabled] = await Promise.all([
-        getMediaIndex(playlist),
-        getCategories(playlist, 'vod').catch(() => []),
-        getCategories(playlist, 'series').catch(() => []),
-        hasTmdbKey(),
-      ]);
+      // Catalogue autorisé du profil : toutes ses playlists, catégories verrouillées exclues.
+      const [catalog, tmdbEnabled] = await Promise.all([loadDiscoveryCatalog(profile.id), hasTmdbKey()]);
 
       let person: TmdbPerson | null = null;
       let credits: Credit[] = [];
@@ -109,31 +98,22 @@ export default function ActorDetailScreen() {
         }
       }
 
-      // Croisement : crédits TMDB (ID ou titre + année) + casting connu localement.
-      const creditMatches = new Map<string, IndexedMedia>();
-      const available = new Map<string, IndexedMedia>();
-      for (const c of credits) {
-        const match = matchCredit(index, c);
-        if (match) {
-          creditMatches.set(creditKey(c), match);
-          available.set(`${match.kind}:${match.item.id}`, match);
-        }
-      }
-      for (const m of findByLocalCast(index, playlist.id, person?.name ?? p.name)) {
-        available.set(`${m.kind}:${m.item.id}`, m);
-      }
-
-      const categories = new Map<string, Category>();
-      for (const c of [...vodCats, ...seriesCats]) categories.set(`${c.kind}:${c.id}`, c);
+      // Croisement : crédits TMDB (ID ou titre + année) + casting connu localement,
+      // dans toutes les playlists (celle d'origine en premier).
+      const { matches, available } = findPersonInCatalog(
+        catalog,
+        credits,
+        person?.name ?? p.name,
+        p.playlistId === 'all' ? undefined : p.playlistId,
+      );
 
       if (active) {
         setData({
-          playlist,
           person,
           credits,
-          creditMatches,
-          available: [...available.values()],
-          categories,
+          creditMatches: matches,
+          available,
+          multiPlaylist: catalog.playlists.length > 1,
           tmdbEnabled,
           tmdbError,
         });
@@ -144,13 +124,7 @@ export default function ActorDetailScreen() {
     };
   }, [profile.id, p.playlistId, p.name, p.tmdbId]);
 
-  /** Contenu d'une catégorie verrouillée (et non déverrouillée) : masqué. */
-  const accessible = (m: IndexedMedia) => {
-    const category = data?.categories.get(`${m.kind}:${m.item.categoryId}`);
-    return !category || parental.isAccessible(category);
-  };
-
-  const available = (data?.available ?? []).filter(accessible);
+  const available = data?.available ?? [];
 
   const sortedCredits = useMemo(() => {
     const list = [...(data?.credits ?? [])];
@@ -158,13 +132,10 @@ export default function ActorDetailScreen() {
     return list.sort((a, b) => (creditYear(b) ?? 0) - (creditYear(a) ?? 0));
   }, [data?.credits, sort]);
 
-  const open = (m: IndexedMedia) => {
-    const category = data?.categories.get(`${m.kind}:${m.item.categoryId}`);
-    if (data) openMediaDetail(data.playlist, m.item, category?.name);
-  };
+  const open = (m: DiscoveryItem) => openDetail(m);
 
   if (error) return <ErrorView message={error} onRetry={() => goBack()} />;
-  if (!data || !parental.ready) {
+  if (!data) {
     return (
       <View style={styles.root}>
         <Stack.Screen options={{ title: p.name }} />
@@ -228,7 +199,9 @@ export default function ActorDetailScreen() {
           </View>
         </View>
 
-        <Text style={styles.section}>Disponible dans votre playlist ({available.length})</Text>
+        <Text style={styles.section}>
+          ✅ Disponible dans {data.multiPlaylist ? 'vos playlists' : 'votre playlist'} ({available.length})
+        </Text>
         {available.length === 0 ? (
           <Text style={styles.muted}>
             {data.tmdbEnabled
@@ -239,16 +212,18 @@ export default function ActorDetailScreen() {
           <FlatList
             horizontal
             data={available}
-            keyExtractor={(m) => `${m.kind}:${m.item.id}`}
+            keyExtractor={(m) => m.key}
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.row}
             renderItem={({ item: m, index }) => (
               <FocusableCard
                 variant="poster"
                 isTV={isTV}
-                title={m.item.name}
-                subtitle={m.kind === 'vod' ? 'Film' : 'Série'}
-                imageUri={m.item.logo}
+                title={m.title}
+                subtitle={[m.kind === 'vod' ? 'Film' : 'Série', m.year, data.multiPlaylist ? m.playlist.name : null]
+                  .filter(Boolean)
+                  .join(' · ')}
+                imageUri={m.poster}
                 rating={m.rating}
                 color={colors.surfaceAlt}
                 hasTVPreferredFocus={index === 0}
@@ -283,7 +258,7 @@ export default function ActorDetailScreen() {
             windowSize={5}
             renderItem={({ item: c }) => {
               const match = data.creditMatches.get(creditKey(c));
-              const playable = match && accessible(match) ? match : undefined;
+              const playable = match;
               const year = creditYear(c);
               return (
                 <FocusableCard
@@ -310,7 +285,6 @@ export default function ActorDetailScreen() {
           </Text>
         )}
       </ScrollView>
-      {pinPrompt}
     </View>
   );
 }

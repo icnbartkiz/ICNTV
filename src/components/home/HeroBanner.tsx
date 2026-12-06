@@ -48,6 +48,10 @@ export function HeroBanner({
   takeInitialFocus = true,
 }: HeroBannerProps) {
   const [index, setIndex] = useState(0);
+  // Focus initial appliqué une seule fois : dès que le bouton Lecture l'a reçu,
+  // `hasTVPreferredFocus` repasse à false et ne revient jamais (changement de
+  // slide, nouveau rendu, retour sur l'écran).
+  const [initialFocusDone, setInitialFocusDone] = useState(false);
   const [fade] = useState(() => new Animated.Value(1));
   const count = slides.length;
   const current = count > 0 ? slides[index % count] : null;
@@ -135,7 +139,15 @@ export function HeroBanner({
 
       {/* Actions hors de l'animation : le focus D-Pad reste stable pendant le carrousel. */}
       <View style={[styles.actions, isTV && styles.actionsTV]}>
-        <HeroButton label="▶ Lecture" onPress={() => onPlay(current)} preferred={isTV && takeInitialFocus} onFocus={onFocusHero} />
+        <HeroButton
+          label="▶ Lecture"
+          onPress={() => onPlay(current)}
+          preferred={isTV && takeInitialFocus && !initialFocusDone}
+          onFocus={() => {
+            if (!initialFocusDone) setInitialFocusDone(true);
+            onFocusHero?.();
+          }}
+        />
         <HeroButton label="ℹ Infos / Casting" variant="secondary" onPress={() => onInfo(current)} onFocus={onFocusHero} />
         <HeroButton
           label={inList(current.key) ? '✓ Ma Liste' : '+ Ma Liste'}

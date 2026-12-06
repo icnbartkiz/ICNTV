@@ -272,6 +272,37 @@ export async function searchTmdbPerson(name: string) {
   return results[0] ?? null;
 }
 
+export interface TmdbPersonHit {
+  id: number;
+  name: string;
+  profile_path: string | null;
+  known_for_department?: string;
+  popularity: number;
+  known_for?: { title?: string; name?: string; media_type?: string }[];
+}
+
+/** Autocomplétion de personnes (acteurs, réalisateurs), les plus connues d'abord. */
+export async function searchTmdbPeople(query: string, limit = 10): Promise<TmdbPersonHit[]> {
+  const { results } = await request<{ results: TmdbPersonHit[] }>('/search/person', {
+    query,
+    language: LANGUAGE,
+    include_adult: 'false',
+  });
+  return (results ?? [])
+    .filter((p) => p.known_for_department === 'Acting' || p.known_for_department === 'Directing' || p.profile_path)
+    .sort((a, b) => b.popularity - a.popularity)
+    .slice(0, limit);
+}
+
+/** « Top Gun, Mission: Impossible » : œuvres connues d'une personne. */
+export function knownForLabel(person: Pick<TmdbPersonHit, 'known_for'>, max = 2): string {
+  return (person.known_for ?? [])
+    .map((k) => k.title ?? k.name)
+    .filter((t): t is string => !!t)
+    .slice(0, max)
+    .join(', ');
+}
+
 /** Bande-annonce YouTube préférée : officielle FR, puis officielle EN, puis n'importe laquelle. */
 export function pickTrailer(videos: TmdbVideo[] | undefined): string | undefined {
   const youtube = (videos ?? []).filter((v) => v.site === 'YouTube');

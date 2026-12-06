@@ -1,10 +1,18 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { FlatList, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import {
+  FlatList,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
 import { useFocusEffect } from 'expo-router';
 
 import { useCategoryLockMenu } from '@/components/CategoryLockMenu';
 import { Focusable } from '@/components/Focusable';
-import { FocusableCard } from '@/components/FocusableCard';
+import { FocusableCard, POSTER_TITLE_HEIGHT } from '@/components/FocusableCard';
 import { EmptyView, ErrorView, LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
 import { useActiveProfile } from '@/context/ProfileContext';
@@ -22,7 +30,14 @@ import { cleanMediaTitle, normalizeForMatch } from '@/utils/mediaTitle';
 import { openMediaDetail } from '@/utils/navigation';
 
 const ALL_ID = '__all__';
-const GAP = 12;
+const GAP_MOBILE = 12;
+/** Grille TV compacte : 6 colonnes, 7 sur grand écran (≥ 1280 dp). */
+const GAP_TV = 10;
+const TV_COLUMNS = 6;
+const TV_COLUMNS_LARGE = 7;
+const TV_LARGE_SCREEN = 1280;
+/** `gridContent.paddingHorizontal`, à déduire de la largeur utile. */
+const GRID_PADDING_X = 6;
 
 export type CatalogSort = 'default' | 'added' | 'rating' | 'year' | 'alpha';
 
@@ -82,6 +97,7 @@ interface PosterBrowserProps {
 export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
   const profile = useActiveProfile();
   const { isTV } = useDeviceType();
+  const { width: windowWidth } = useWindowDimensions();
   const { askPin, pinPrompt } = usePinPrompt();
   const parental = useParentalControl(playlist.id, askPin);
   const lockMenu = useCategoryLockMenu(parental);
@@ -218,9 +234,18 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
     return [...filtered].sort((a, b) => compareBy(sort, infos.get(a.id)!, infos.get(b.id)!));
   }, [items, searchKeys, deferredSearch, sort, infos]);
 
-  const columns = Math.max(isTV ? 4 : 3, Math.floor((gridWidth + GAP) / ((isTV ? 180 : 120) + GAP)));
-  const itemWidth = gridWidth > 0 ? (gridWidth - GAP * (columns - 1)) / columns : 0;
-  const itemHeight = itemWidth * 1.5;
+  const GAP = isTV ? GAP_TV : GAP_MOBILE;
+  const columns = isTV
+    ? windowWidth >= TV_LARGE_SCREEN
+      ? TV_COLUMNS_LARGE
+      : TV_COLUMNS
+    : Math.max(3, Math.floor((gridWidth + GAP) / (120 + GAP)));
+  const usableWidth = gridWidth - GRID_PADDING_X * 2;
+  const itemWidth = usableWidth > 0 ? Math.floor((usableWidth - GAP * (columns - 1)) / columns) : 0;
+  // Affiche 2:3 + titre (et année selon le tri) sous l'image, jamais par-dessus.
+  const showYear = sort === 'year' || sort === 'added';
+  const titleBlock = (isTV ? POSTER_TITLE_HEIGHT.tv : POSTER_TITLE_HEIGHT.mobile) + (showYear ? POSTER_TITLE_HEIGHT.mobile : 0);
+  const itemHeight = itemWidth * 1.5 + 4 + titleBlock;
 
   const onGridLayout = (e: LayoutChangeEvent) => setGridWidth(Math.floor(e.nativeEvent.layout.width));
 
@@ -279,7 +304,8 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
                 imageUri={item.logo}
                 color={colors.surfaceAlt}
                 rating={infos.get(item.id)?.rating}
-                subtitle={sort === 'year' || sort === 'added' ? infos.get(item.id)?.year?.toString() : undefined}
+                titleBelow
+                subtitle={showYear ? (infos.get(item.id)?.year?.toString() ?? ' ') : undefined}
                 badge={favoriteIds.has(item.id) ? '⭐' : undefined}
                 progress={kind === 'vod' ? progressRatio(p) : undefined}
                 onPress={() => openMediaDetail(playlist, item, selected?.id === ALL_ID ? undefined : selected?.name)}
@@ -297,8 +323,24 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
       value={search}
       onChangeText={setSearch}
       placeholder={kind === 'vod' ? '🔍 Rechercher un film' : '🔍 Rechercher une série'}
+      containerStyle={isTV ? styles.searchTV : undefined}
+      style={isTV ? styles.searchInputTV : undefined}
     />
   );
+
+  const lockChip =
+    selected && selected.id !== ALL_ID ? (
+      <Focusable
+        onPress={() => lockMenu.openMenu(selected)}
+        focusScale={1.05}
+        accessibilityLabel={`Code PIN de la catégorie ${selected.name}`}
+        style={styles.lockChip}
+      >
+        <Text style={styles.lockChipText}>
+          {parental.lockState(selected).locked ? '🔒 Verrouillée' : '🔓 Code PIN'}
+        </Text>
+      </Focusable>
+    ) : null;
 
   if (categories === null && !error) return <LoadingView label="Chargement des catégories…" />;
 
@@ -325,25 +367,17 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
         />
       )}
       <View style={styles.main}>
+        {/* En-tête compact : ligne 1 = catégorie, compteur, PIN (+ recherche sur TV) ; ligne 2 = tri. */}
         <View style={styles.header}>
-          <Text style={styles.count} numberOfLines={1}>
-            {selected?.name ?? ''} {items ? `· ${visibleItems.length.toLocaleString('fr-FR')} titres` : ''}
+          <Text style={[styles.count, isTV && styles.countTV]} numberOfLines={1}>
+            <Text style={styles.countName}>{selected?.name ?? ''}</Text>
+            {items ? `  ·  ${visibleItems.length.toLocaleString('fr-FR')} titre${visibleItems.length > 1 ? 's' : ''}` : ''}
           </Text>
-          {selected && selected.id !== ALL_ID ? (
-            <Focusable
-              onPress={() => lockMenu.openMenu(selected)}
-              focusScale={1.05}
-              accessibilityLabel={`Code PIN de la catégorie ${selected.name}`}
-              style={styles.lockChip}
-            >
-              <Text style={styles.lockChipText}>
-                {parental.lockState(selected).locked ? '🔒 Verrouillée' : '🔓 Code PIN'}
-              </Text>
-            </Focusable>
-          ) : null}
+          {lockChip}
+          {isTV ? searchField : null}
         </View>
         {!isTV ? <Text style={styles.hint}>Appui long sur une catégorie : options du code PIN</Text> : null}
-        {searchField}
+        {!isTV ? searchField : null}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -382,15 +416,29 @@ const styles = StyleSheet.create({
   },
   rootTV: {
     flexDirection: 'row',
-    gap: 24,
+    gap: 14,
   },
   sidebar: {
-    width: 260,
-    gap: 8,
+    width: 210,
+    gap: 6,
   },
   main: {
     flex: 1,
-    gap: 10,
+    gap: 8,
+  },
+  searchTV: {
+    width: 260,
+  },
+  searchInputTV: {
+    paddingVertical: 6,
+    fontSize: 15,
+  },
+  countTV: {
+    fontSize: 15,
+  },
+  countName: {
+    color: colors.text,
+    fontWeight: '800',
   },
   fill: {
     flex: 1,
@@ -418,10 +466,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   categoryRow: {
-    height: 52,
-    marginBottom: 6,
+    height: 42,
+    marginBottom: 5,
     justifyContent: 'center',
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     borderRadius: 10,
     backgroundColor: colors.surface,
   },
@@ -452,7 +500,7 @@ const styles = StyleSheet.create({
   sortBar: {
     alignItems: 'center',
     gap: 8,
-    paddingVertical: 4,
+    paddingVertical: 2,
     paddingHorizontal: 2,
   },
   sortLabel: {
@@ -467,8 +515,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   gridContent: {
+    // Marge pour le zoom + halo de focus des cartes.
     paddingVertical: 8,
-    paddingHorizontal: 4,
+    paddingHorizontal: GRID_PADDING_X,
   },
   hint: {
     color: colors.textMuted,

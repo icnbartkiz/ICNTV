@@ -7,6 +7,8 @@ import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { useProfiles } from '@/context/ProfileContext';
 import { colors } from '@/theme';
 
+import { setRailExpanded } from './railState';
+
 export type TabName = 'home' | 'search' | 'live' | 'movies' | 'series' | 'playlists' | 'settings';
 
 interface NavItem {
@@ -30,9 +32,10 @@ const MOBILE_ORDER: TabName[] = ['home', 'live', 'movies', 'series', 'search'];
 /** Android TV : rail latéral complet. */
 const TV_ORDER: TabName[] = ['home', 'search', 'live', 'movies', 'series', 'playlists', 'settings'];
 
-const RAIL_COLLAPSED = 84;
+const RAIL_COLLAPSED = 64;
 const RAIL_EXPANDED = 250;
 const EXIT_DELAY_MS = 2000;
+const RAIL_DEBOUNCE_MS = 100;
 
 interface AppNavBarProps extends BottomTabBarProps {
   isTV: boolean;
@@ -142,20 +145,32 @@ function TvRail({
 }) {
   const [expanded, setExpanded] = useState(false);
   const collapseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Élément du rail ayant le focus (null : focus dans le contenu). */
+  const focusedKey = useRef<string | null>(null);
 
-  // Le rail s'ouvre dès qu'un de ses éléments a le focus, se replie quand le
-  // focus retourne au contenu (léger délai : passage d'un élément à l'autre).
-  const onItemFocus = () => {
+  // Ouverture / fermeture du rail entier, avec un debounce de 100 ms : passer
+  // d'un élément à l'autre (blur puis focus, dans un ordre quelconque) ne
+  // referme jamais le rail. Il ne se replie que si le focus a quitté le rail.
+  const onItemFocus = (key: string) => {
+    focusedKey.current = key;
     if (collapseTimer.current) clearTimeout(collapseTimer.current);
     setExpanded(true);
   };
-  const onItemBlur = () => {
+  const onItemBlur = (key: string) => {
+    if (focusedKey.current === key) focusedKey.current = null;
     if (collapseTimer.current) clearTimeout(collapseTimer.current);
-    collapseTimer.current = setTimeout(() => setExpanded(false), 80);
+    collapseTimer.current = setTimeout(() => {
+      if (focusedKey.current === null) setExpanded(false);
+    }, RAIL_DEBOUNCE_MS);
   };
+
+  useEffect(() => {
+    setRailExpanded(expanded);
+  }, [expanded]);
   useEffect(
     () => () => {
       if (collapseTimer.current) clearTimeout(collapseTimer.current);
+      setRailExpanded(false);
     },
     [],
   );
@@ -164,8 +179,8 @@ function TvRail({
     <Focusable
       key={key}
       onPress={onPress}
-      onFocus={onItemFocus}
-      onBlur={onItemBlur}
+      onFocus={() => onItemFocus(key)}
+      onBlur={() => onItemBlur(key)}
       focusScale={1}
       accessibilityRole="tab"
       accessibilityState={{ selected }}
@@ -262,8 +277,8 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     left: 0,
-    paddingVertical: 28,
-    paddingHorizontal: 12,
+    paddingVertical: 24,
+    paddingHorizontal: 6,
     gap: 18,
     backgroundColor: colors.background,
     borderRightWidth: 1,
@@ -278,7 +293,7 @@ const styles = StyleSheet.create({
   },
   brand: {
     color: '#00D2FF',
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: '900',
     letterSpacing: 3,
     textAlign: 'center',
@@ -291,9 +306,9 @@ const styles = StyleSheet.create({
   railItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 12,
     height: 52,
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     borderRadius: 12,
   },
   railItemActive: {
@@ -304,7 +319,7 @@ const styles = StyleSheet.create({
   },
   railAccent: {
     position: 'absolute',
-    left: -12,
+    left: -6,
     top: 10,
     bottom: 10,
     width: 4,

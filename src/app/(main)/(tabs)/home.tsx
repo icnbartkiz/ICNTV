@@ -17,6 +17,7 @@ import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { VpnBadge } from '@/components/VpnBadge';
 import { HeroBanner } from '@/components/home/HeroBanner';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
+import { useRailExpanded } from '@/components/navigation/railState';
 import { SurpriseModal } from '@/components/home/SurpriseModal';
 import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
@@ -49,6 +50,8 @@ export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const vpn = useVpnStatus();
   const feed = useHomeFeed(profile.id);
+  /** Rail latéral TV ouvert : carrousel en pause, aucun vol de focus. */
+  const railOpen = useRailExpanded();
   const { catalog, library, rows, reloadLibrary } = feed;
 
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
@@ -304,14 +307,14 @@ export default function HomeScreen() {
             source={heroFromTrending ? 'trending' : 'latest'}
             isTV={isTV}
             height={heroHeight}
-            paused={!idle || !screenFocused || surpriseOpen}
+            paused={!idle || !screenFocused || surpriseOpen || railOpen}
             inList={inList}
             onPlay={play}
             onInfo={openDetail}
             onToggleList={(d) => void toggleList(d)}
             onSurprise={() => setSurpriseOpen(true)}
             onFocusHero={scrollToTop}
-            takeInitialFocus={initialFocus}
+            takeInitialFocus={initialFocus && !railOpen}
           />
         ) : feed.loading && playlists.length > 0 ? (
           <View style={[styles.placeholder, { height: heroHeight * 0.6 }]}>
@@ -332,7 +335,7 @@ export default function HomeScreen() {
               <Button
                 label="＋ Ajouter une playlist"
                 onPress={() => router.push('/playlist/add')}
-                hasTVPreferredFocus={initialFocus}
+                hasTVPreferredFocus={initialFocus && !railOpen}
               />
             </View>
           </View>

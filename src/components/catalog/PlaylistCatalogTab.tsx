@@ -80,8 +80,9 @@ export function PlaylistCatalogTab({ kind }: { kind: ContentKind }) {
   }
 
   return (
-    <Screen edges={TAB_EDGES} contentStyle={styles.content}>
-      {isTV ? <Text style={styles.tvTitle}>{CONTENT_KIND_LABELS[kind]}</Text> : null}
+    <Screen edges={TAB_EDGES} contentStyle={[styles.content, isTV && kind !== 'live' && styles.contentCompactTV]}>
+      {/* Films / Séries sur TV : pas de grand titre (le rail indique l'onglet), place aux jaquettes. */}
+      {isTV && kind === 'live' ? <Text style={styles.tvTitle}>{CONTENT_KIND_LABELS[kind]}</Text> : null}
       {playlists.length > 1 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsList} contentContainerStyle={styles.chips}>
           {playlists.map((p) => {
@@ -121,6 +122,12 @@ export function PlaylistCatalogTab({ kind }: { kind: ContentKind }) {
 const styles = StyleSheet.create({
   content: {
     gap: 10,
+  },
+  contentCompactTV: {
+    gap: 8,
+    paddingLeft: 20,
+    paddingRight: 32,
+    paddingVertical: 20,
   },
   fill: {
     flex: 1,

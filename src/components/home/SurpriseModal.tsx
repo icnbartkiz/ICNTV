@@ -5,17 +5,22 @@ import { LinearGradient } from 'expo-linear-gradient';
 
 import { Button } from '@/components/Button';
 import { Focusable } from '@/components/Focusable';
+import { ActorPicker } from '@/components/home/ActorPicker';
 import { TrailerModal } from '@/components/media/TrailerModal';
 import { useTrailer } from '@/hooks/useTrailer';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import {
   countSurpriseMatches,
+  EXCLUDED_GENRE_LABELS,
   MOOD_LABELS,
+  PERIOD_LABELS,
   pickSuggestion,
   randomTitles,
   type DiscoveryCatalog,
   type DiscoveryItem,
+  type ExcludedGenre,
   type Mood,
+  type Period,
   type Suggestion,
   type SurpriseFilters,
 } from '@/services/discovery';
@@ -55,7 +60,19 @@ const DURATION_OPTIONS: { value: SurpriseFilters['duration']; label: string }[] 
   { value: 'any', label: 'Peu importe' },
 ];
 
-const DEFAULT_FILTERS: SurpriseFilters = { format: 'vod', moods: [], moodMatch: 'all', duration: 'any' };
+const PERIOD_OPTIONS = (Object.keys(PERIOD_LABELS) as Period[]).map((p) => ({ value: p, label: PERIOD_LABELS[p] }));
+const EXCLUDABLE: ExcludedGenre[] = ['horror', 'thriller'];
+const EXCLUDE_SHORT: Record<ExcludedGenre, string> = { horror: 'Sans horreur', thriller: 'Sans thriller' };
+
+const DEFAULT_FILTERS: SurpriseFilters = {
+  format: 'vod',
+  moods: [],
+  moodMatch: 'all',
+  period: 'any',
+  excluded: [],
+  person: null,
+  duration: 'any',
+};
 const SHUFFLE_TICK_MS = 85;
 /** Durée minimale du « tirage au sort », même si la réponse est instantanée. */
 const MIN_DRAW_MS = 900;
@@ -137,13 +154,29 @@ export function SurpriseModal({
   const moodNames = filters.moods.map((m) => MOOD_LABELS[m]);
   const moodSummary =
     moodNames.length === 0 ? 'Tous les genres' : moodNames.join(filters.moodMatch === 'all' ? ' + ' : ' ou ');
+  const toggleExcluded = (g: ExcludedGenre) =>
+    setFilters((f) => ({
+      ...f,
+      excluded: f.excluded.includes(g) ? f.excluded.filter((x) => x !== g) : [...f.excluded, g],
+    }));
+  const resetAll = () => setFilters((f) => ({ ...DEFAULT_FILTERS, format: f.format }));
+
+  // « Critères : Films · Comédie + Famille • Années 2010 • Avec Tom Cruise • Sans horreur • 14 titres correspondent »
+  const criteria = [
+    `${FORMAT_SUMMARY[filters.format]} · ${moodSummary}${filters.moods.length > 1 && filters.moodMatch === 'any' ? ' (l’un ou l’autre)' : ''}`,
+    filters.period !== 'any' ? PERIOD_LABELS[filters.period] : null,
+    filters.person ? `Avec ${filters.person.name}` : null,
+    ...filters.excluded.map((g) => EXCLUDE_SHORT[g]),
+  ].filter(Boolean);
+  const strictCombo = filters.moods.length > 1 && filters.moodMatch === 'all';
+  const narrowed = filters.moods.length > 0 || filters.period !== 'any' || filters.excluded.length > 0 || !!filters.person;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={close} supportedOrientations={['portrait', 'landscape']}>
       <View style={styles.overlay}>
         <View style={[styles.panel, isTV && styles.panelTV]}>
           {step === 'filters' ? (
-            <ScrollView contentContainerStyle={styles.body}>
+            <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
               <Text style={[styles.heading, isTV && styles.headingTV]}>🍿 Qu’est-ce qu’on regarde ce soir ?</Text>
               <FilterGroup
                 title="1. Format"
@@ -170,51 +203,92 @@ export function SurpriseModal({
                     />
                   ))}
                 </View>
-                <Text style={[styles.summary, matchCount === 0 && styles.summaryEmpty]} accessibilityLiveRegion="polite">
-                  Critères : {FORMAT_SUMMARY[filters.format]} · {moodSummary}
-                  {filters.moods.length > 1 && filters.moodMatch === 'any' ? ' (l’un ou l’autre)' : ''} •{' '}
-                  {matchCount === null
-                    ? 'chargement…'
-                    : `${matchCount.toLocaleString('fr-FR')} titre${matchCount > 1 ? 's' : ''} correspond${matchCount > 1 ? 'ent' : ''}`}
-                </Text>
-                {matchCount === 0 ? (
-                  <View style={styles.emptyBox}>
-                    <Text style={styles.emptyText}>
-                      {filters.moods.length > 1 && filters.moodMatch === 'all'
-                        ? `Aucun titre ne combine exactement ${moodNames.join(' + ')}.`
-                        : filters.moods.length > 0
-                          ? `Aucun titre trouvé pour ${moodSummary} dans ce format.`
-                          : 'Aucun titre disponible dans ce format.'}
-                    </Text>
-                    <View style={styles.actions}>
-                      {filters.moods.length > 1 && filters.moodMatch === 'all' ? (
-                        <Button
-                          label="Élargir la recherche (l’un ou l’autre)"
-                          variant="secondary"
-                          onPress={() => setMoodMatch('any')}
-                        />
-                      ) : null}
-                      {filters.moods.length > 0 ? (
-                        <Button label="Réinitialiser les genres" variant="secondary" onPress={resetMoods} />
-                      ) : null}
-                    </View>
-                  </View>
-                ) : filters.moods.length > 1 && filters.moodMatch === 'any' ? (
-                  <View style={styles.actions}>
-                    <Button
-                      label="Revenir à l’intersection stricte (ET)"
-                      variant="ghost"
-                      onPress={() => setMoodMatch('all')}
+                <View style={styles.chips}>
+                  {EXCLUDABLE.map((g) => (
+                    <Chip
+                      key={g}
+                      label={`🚫 Sans ${EXCLUDED_GENRE_LABELS[g].toLowerCase()}`}
+                      selected={filters.excluded.includes(g)}
+                      exclusion
+                      onPress={() => toggleExcluded(g)}
                     />
-                  </View>
-                ) : null}
+                  ))}
+                </View>
               </View>
               <FilterGroup
-                title="3. Durée max"
+                title="3. Période"
+                options={PERIOD_OPTIONS}
+                value={filters.period}
+                onChange={(period) => setFilters((f) => ({ ...f, period }))}
+              />
+              <View style={styles.group}>
+                <Text style={styles.groupTitle}>
+                  4. Acteur / réalisateur <Text style={styles.groupHint}>(facultatif)</Text>
+                </Text>
+                <ActorPicker
+                  catalog={catalog}
+                  value={filters.person}
+                  onChange={(person) => setFilters((f) => ({ ...f, person }))}
+                />
+              </View>
+              <FilterGroup
+                title="5. Durée max"
                 options={DURATION_OPTIONS}
                 value={filters.duration}
                 onChange={(duration) => setFilters((f) => ({ ...f, duration }))}
               />
+              <Text style={[styles.summary, matchCount === 0 && styles.summaryEmpty]} accessibilityLiveRegion="polite">
+                Critères : {criteria.join(' • ')} •{' '}
+                {matchCount === null
+                  ? 'chargement…'
+                  : `${matchCount.toLocaleString('fr-FR')} titre${matchCount > 1 ? 's' : ''} correspond${matchCount > 1 ? 'ent' : ''}`}
+              </Text>
+              {matchCount === 0 ? (
+                <View style={styles.emptyBox}>
+                  <Text style={styles.emptyText}>
+                    {strictCombo
+                      ? `Aucun titre ne combine exactement ${moodNames.join(' + ')}${criteria.length > 1 ? ' avec ces critères' : ''}.`
+                      : narrowed
+                        ? 'Aucun titre ne correspond à cette combinaison de critères.'
+                        : 'Aucun titre disponible dans ce format.'}
+                  </Text>
+                  <View style={styles.actions}>
+                    {strictCombo ? (
+                      <Button
+                        label="Élargir la recherche (l’un ou l’autre)"
+                        variant="secondary"
+                        onPress={() => setMoodMatch('any')}
+                      />
+                    ) : null}
+                    {filters.moods.length > 0 ? (
+                      <Button label="Réinitialiser les genres" variant="secondary" onPress={resetMoods} />
+                    ) : null}
+                    {filters.period !== 'any' ? (
+                      <Button
+                        label="Toutes périodes"
+                        variant="secondary"
+                        onPress={() => setFilters((f) => ({ ...f, period: 'any' }))}
+                      />
+                    ) : null}
+                    {filters.person ? (
+                      <Button
+                        label={`Retirer ${filters.person.name}`}
+                        variant="secondary"
+                        onPress={() => setFilters((f) => ({ ...f, person: null }))}
+                      />
+                    ) : null}
+                    {narrowed ? <Button label="Tout réinitialiser" variant="ghost" onPress={resetAll} /> : null}
+                  </View>
+                </View>
+              ) : filters.moods.length > 1 && filters.moodMatch === 'any' ? (
+                <View style={styles.actions}>
+                  <Button
+                    label="Revenir à l’intersection stricte (ET)"
+                    variant="ghost"
+                    onPress={() => setMoodMatch('all')}
+                  />
+                </View>
+              ) : null}
               <View style={styles.actions}>
                 <Button
                   label={filters.format === 'series' ? '🎲 Trouver une série' : filters.format === 'vod' ? '🎲 Trouver un film' : '🎲 Trouver un titre'}
@@ -345,7 +419,18 @@ export function SurpriseModal({
 }
 
 /** Puce de genre à bascule (coche ✓ + bordure accentuée quand active). */
-function Chip({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
+function Chip({
+  label,
+  selected,
+  onPress,
+  exclusion = false,
+}: {
+  label: string;
+  selected: boolean;
+  onPress: () => void;
+  /** Puce d'exclusion : rouge quand active. */
+  exclusion?: boolean;
+}) {
   return (
     <Focusable
       onPress={onPress}
@@ -353,7 +438,7 @@ function Chip({ label, selected, onPress }: { label: string; selected: boolean; 
       accessibilityRole="checkbox"
       accessibilityState={{ checked: selected }}
       accessibilityLabel={label}
-      style={[styles.chip, selected && styles.chipSelected]}
+      style={[styles.chip, selected && (exclusion ? styles.chipExcluded : styles.chipSelected)]}
     >
       <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
         {selected ? '✓ ' : ''}
@@ -464,13 +549,19 @@ const styles = StyleSheet.create({
   },
   chip: {
     paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingVertical: 7,
     borderRadius: 999,
+    borderWidth: 2,
+    borderColor: 'transparent',
     backgroundColor: colors.surfaceAlt,
   },
   chipSelected: {
     backgroundColor: '#3A7BD5',
     borderColor: '#00D2FF',
+  },
+  chipExcluded: {
+    backgroundColor: 'rgba(239,68,68,0.35)',
+    borderColor: colors.danger,
   },
   groupHint: {
     color: colors.textMuted,

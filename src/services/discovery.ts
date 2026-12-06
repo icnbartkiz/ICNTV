@@ -7,7 +7,7 @@
  * déverrouillée pendant la session : l'accueil reste « tout public »).
  */
 import { getCategories } from './catalog';
-import { getMediaIndex, matchCredit, type IndexedMedia, type MediaIndex } from './mediaIndex';
+import { findByLocalCast, getMediaIndex, matchCredit, type IndexedMedia, type MediaIndex } from './mediaIndex';
 import { rememberTmdbRating } from './ratings';
 import {
   getMovieDetails,
@@ -21,6 +21,7 @@ import {
   hasTmdbKey,
   TMDB_GENRE_NAMES,
   tmdbImage,
+  type TmdbCredit,
   type TmdbListItem,
 } from './metadata/tmdb';
 import { getCategoryLocks, getCategoryLockState } from '@/storage/categoryLockRepository';
@@ -493,8 +494,70 @@ export async function similarTo(
 
 // --- « Surprends-moi » -------------------------------------------------------------------
 
+/** Période de sortie (année TMDB, sinon extraite du titre). */
+export type Period = 'any' | 'new' | 'recent' | '2010s' | '2000s' | 'classic';
+
+export const PERIOD_LABELS: Record<Period, string> = {
+  any: 'Toutes périodes',
+  new: 'Nouveautés (2024–2026)',
+  recent: 'Récent (2020–2023)',
+  '2010s': 'Années 2010',
+  '2000s': 'Années 2000',
+  classic: 'Classiques / Ancien (avant 2000)',
+};
+
+/** Bornes incluses ; `new` reste ouvert vers le futur. */
+const PERIOD_RANGES: Record<Exclude<Period, 'any'>, [number, number]> = {
+  new: [2024, Infinity],
+  recent: [2020, 2023],
+  '2010s': [2010, 2019],
+  '2000s': [2000, 2009],
+  classic: [-Infinity, 1999],
+};
+
+/** Année dans la période (année inconnue : exclue dès qu'une période est choisie). */
+export function inPeriod(year: number | undefined, period: Period): boolean {
+  if (period === 'any') return true;
+  if (!year) return false;
+  const [min, max] = PERIOD_RANGES[period];
+  return year >= min && year <= max;
+}
+
+/** Genres pouvant être exclus (« pas de films qui font peur »). */
+export type ExcludedGenre = 'horror' | 'thriller';
+
+export const EXCLUDED_GENRE_LABELS: Record<ExcludedGenre, string> = {
+  horror: 'Horreur / épouvante',
+  thriller: 'Thriller',
+};
+
+const EXCLUDED_PATTERNS: Record<ExcludedGenre, RegExp> = {
+  horror: /horr|[eé]pouvante|slasher|zombie|terreur|gore|frisson|peur/i,
+  thriller: /thriller|suspense/i,
+};
+
+/** Genre exclu présent dans les genres TMDB / playlist ou le nom de catégorie. */
+export function hasExcludedGenre(item: Pick<DiscoveryItem, 'genres' | 'categoryName'>, excluded: ExcludedGenre[]): boolean {
+  if (excluded.length === 0) return false;
+  const text = [...item.genres, item.categoryName].join(' ');
+  return excluded.some((g) => EXCLUDED_PATTERNS[g].test(text));
+}
+
+/** Personne choisie dans « Avec l'acteur… » et titres du catalogue où elle figure. */
+export interface PersonFilter {
+  id: number;
+  name: string;
+  photo?: string;
+  keys: Set<string>;
+}
+
 export interface SurpriseFilters {
   format: 'vod' | 'series' | 'any';
+  period: Period;
+  /** Genres à écarter systématiquement. */
+  excluded: ExcludedGenre[];
+  /** Acteur / réalisateur imposé (null : tous). */
+  person: PersonFilter | null;
   /** Genres cochés ; vide = « Tous ». */
   moods: Mood[];
   /**
@@ -527,7 +590,51 @@ function eligible(
   if (base.kind === 'vod' && progressRatio(progress[progressKey(base.playlist.id, 'vod', base.item.id)]) >= 0.9) {
     return false;
   }
+  if (filters.person && !filters.person.keys.has(base.key)) return false;
+  if (!inPeriod(item.year, filters.period)) return false;
+  if (hasExcludedGenre(item, filters.excluded)) return false;
   return matchesMoods(item, filters);
+}
+
+/**
+ * Filmographie TMDB croisée avec le catalogue autorisé (toutes les playlists du
+ * profil, catégories verrouillées exclues) + casting connu localement.
+ * `matches` : crédit (`movie:123`) -> titre disponible ; `available` : tous les
+ * titres disponibles où la personne figure (playlist préférée en premier).
+ */
+export function findPersonInCatalog(
+  catalog: DiscoveryCatalog,
+  credits: Pick<TmdbCredit, 'id' | 'media_type' | 'title' | 'original_title' | 'name' | 'original_name' | 'release_date' | 'first_air_date'>[],
+  personName: string,
+  preferredPlaylistId?: string,
+): { matches: Map<string, DiscoveryItem>; available: DiscoveryItem[] } {
+  const playlists = [...catalog.playlists].sort(
+    (a, b) => Number(b.id === preferredPlaylistId) - Number(a.id === preferredPlaylistId),
+  );
+  const matches = new Map<string, DiscoveryItem>();
+  const available = new Map<string, DiscoveryItem>();
+  for (const c of credits) {
+    for (const playlist of playlists) {
+      const index = catalog.indexes.get(playlist.id);
+      const m = index ? matchCredit(index, c) : undefined;
+      const item = m ? catalog.byKey.get(itemKey(playlist.id, m.kind, m.item.id)) : undefined;
+      if (!item) continue;
+      if (!matches.has(`${c.media_type}:${c.id}`)) matches.set(`${c.media_type}:${c.id}`, item);
+      available.set(item.key, item);
+    }
+  }
+  for (const playlist of playlists) {
+    const index = catalog.indexes.get(playlist.id);
+    if (!index) continue;
+    for (const m of findByLocalCast(index, playlist.id, personName)) {
+      const item = catalog.byKey.get(itemKey(playlist.id, m.kind, m.item.id));
+      if (item) available.set(item.key, item);
+    }
+  }
+  const ordered = [...available.values()].sort(
+    (a, b) => Number(b.playlist.id === preferredPlaylistId) - Number(a.playlist.id === preferredPlaylistId),
+  );
+  return { matches, available: ordered };
 }
 
 /** Nombre de titres correspondant aux critères (compteur en temps réel). */
@@ -613,6 +720,8 @@ export async function pickSuggestion(
     );
     for (const { c, details } of checked) {
       const item = details ? withDetails(c.item, details) : c.item;
+      // La fiche peut révéler un genre exclu (genres TMDB) ou corriger l'année.
+      if (hasExcludedGenre(item, filters.excluded) || !inPeriod(item.year ?? c.item.year, filters.period)) continue;
       const suggestion: Suggestion = { item, details };
       const minutes = item.durationMin;
       const durationOk = maxMinutes === Infinity || (minutes !== undefined && minutes <= maxMinutes);

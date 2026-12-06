@@ -1,19 +1,24 @@
-import { useCallback, useDeferredValue, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 
 import { Screen, TAB_EDGES } from '@/components/Screen';
 import { LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
+import { PeopleRow } from '@/components/search/PeopleRow';
 import { useActiveProfile } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import type { DiscoveryItem } from '@/services/discovery';
+import { hasTmdbKey, searchTmdbPeople, tmdbImage, type TmdbPersonHit } from '@/services/metadata/tmdb';
 import { resolveRating } from '@/services/ratings';
 import { loadSearchSources, searchAll, type SearchSources } from '@/services/search';
 import { colors } from '@/theme';
 import { openDetail } from '@/utils/discoveryNavigation';
 import { openPlayer } from '@/utils/navigation';
+
+const PEOPLE_DEBOUNCE_MS = 300;
+const MAX_PEOPLE = 12;
 
 /**
  * Recherche globale en direct dans les chaînes TV, les films et les séries de
@@ -45,6 +50,46 @@ export default function SearchScreen() {
   );
 
   const results = useMemo(() => (sources ? searchAll(sources, deferredQuery) : null), [sources, deferredQuery]);
+
+  // Acteurs & réalisateurs (TMDB /search/person), en parallèle des résultats locaux.
+  const [tmdb, setTmdb] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void hasTmdbKey().then((v) => active && setTmdb(v));
+    return () => {
+      active = false;
+    };
+  }, []);
+  const peopleQuery = deferredQuery.trim();
+  const wantPeople = tmdb && peopleQuery.length >= 2;
+  const [peopleResponse, setPeopleResponse] = useState<{ query: string; people: TmdbPersonHit[] } | null>(null);
+  useEffect(() => {
+    if (!wantPeople) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      searchTmdbPeople(peopleQuery, MAX_PEOPLE)
+        .then((people) => active && setPeopleResponse({ query: peopleQuery, people }))
+        .catch(() => active && setPeopleResponse({ query: peopleQuery, people: [] }));
+    }, PEOPLE_DEBOUNCE_MS);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [peopleQuery, wantPeople]);
+  const people = wantPeople && peopleResponse?.query === peopleQuery ? peopleResponse.people : [];
+  const peopleLoading = wantPeople && peopleResponse?.query !== peopleQuery;
+
+  /** Fiche acteur : biographie + filmographie croisée avec toutes les playlists du profil. */
+  const openPerson = (person: TmdbPersonHit) =>
+    router.push({
+      pathname: '/playlist/[playlistId]/actor',
+      params: {
+        playlistId: 'all',
+        name: person.name,
+        tmdbId: String(person.id),
+        photo: tmdbImage(person.profile_path, 'w342') ?? '',
+      },
+    });
 
   const mediaCard = (d: DiscoveryItem): RowCard => ({
     key: d.key,
@@ -110,8 +155,12 @@ export default function SearchScreen() {
           Tapez au moins 2 lettres : la recherche couvre {sources.channels.length.toLocaleString('fr-FR')} chaînes et{' '}
           {sources.catalog.items.length.toLocaleString('fr-FR')} films et séries de vos playlists.
         </Text>
-      ) : sections.length === 0 ? (
+      ) : sections.length === 0 && people.length === 0 ? (
+        peopleLoading ? (
+          <LoadingView label="Recherche des acteurs…" />
+        ) : (
         <Text style={styles.hint}>Aucun résultat pour « {deferredQuery.trim()} ».</Text>
+        )
       ) : (
         <ScrollView style={styles.results} contentContainerStyle={styles.resultsContent} keyboardShouldPersistTaps="handled">
           {sections.map((s) => (
@@ -119,6 +168,16 @@ export default function SearchScreen() {
               <MediaRow title={s.title} cards={s.cards} variant={s.variant} isTV={isTV} />
             </View>
           ))}
+          {people.length > 0 ? (
+            <View style={isTV ? styles.sectionTV : undefined}>
+              <PeopleRow
+                title={`🎭 Acteurs & Réalisateurs (${people.length})`}
+                people={people}
+                isTV={isTV}
+                onPress={openPerson}
+              />
+            </View>
+          ) : null}
         </ScrollView>
       )}
     </Screen>

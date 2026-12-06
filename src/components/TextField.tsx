@@ -1,19 +1,29 @@
 import { useState } from 'react';
-import { StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
+import {
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type StyleProp,
+  type TextInputProps,
+  type ViewStyle,
+} from 'react-native';
 
 import { colors } from '@/theme';
 
 export interface TextFieldProps extends TextInputProps {
   label: string;
+  /** Style du conteneur (largeur, flex…). */
+  containerStyle?: StyleProp<ViewStyle>;
   error?: string;
 }
 
 /** Champ texte avec libellé et bordure de focus (D-Pad ou tactile). */
-export function TextField({ label, error, style, onFocus, onBlur, ...props }: TextFieldProps) {
+export function TextField({ label, error, style, containerStyle, onFocus, onBlur, ...props }: TextFieldProps) {
   const [focused, setFocused] = useState(false);
   return (
-    <View style={styles.wrapper}>
-      <Text style={styles.label}>{label}</Text>
+    <View style={[styles.wrapper, containerStyle]}>
+      {label ? <Text style={styles.label}>{label}</Text> : null}
       <TextInput
         placeholderTextColor={colors.textMuted}
         autoCorrect={false}

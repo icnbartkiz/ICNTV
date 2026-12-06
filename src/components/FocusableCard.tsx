@@ -12,6 +12,8 @@ import {
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 
+import { colors } from '@/theme';
+
 export interface FocusableCardProps {
   title: string;
   subtitle?: string;
@@ -39,7 +41,16 @@ export interface FocusableCardProps {
   imageFit?: 'cover' | 'contain';
   /** Focus D-Pad reçu (auto-scroll, aperçu des métadonnées). */
   onFocus?: () => void;
+  /**
+   * Affiche : titre sous l'image plutôt qu'en surimpression. Évite le titre en
+   * double sur les jaquettes qui portent déjà le titre dans l'image.
+   * Réserver `POSTER_TITLE_HEIGHT` (×2 avec sous-titre) sous l'affiche.
+   */
+  titleBelow?: boolean;
 }
+
+/** Hauteur d'une ligne de titre sous l'affiche (`titleBelow`). */
+export const POSTER_TITLE_HEIGHT = { tv: 22, mobile: 20 } as const;
 
 const FOCUS_SCALE = 1.08;
 const FOCUS_COLOR = '#FFD54F';
@@ -61,6 +72,7 @@ export const FocusableCard = memo(function FocusableCard({
   progressColor,
   imageFit = 'cover',
   onFocus,
+  titleBelow = false,
 }: FocusableCardProps) {
   const [focused, setFocused] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
@@ -104,6 +116,7 @@ export const FocusableCard = memo(function FocusableCard({
       style={style}
     >
       {({ pressed }) => (
+        <>
         <Animated.View
           style={[
             styles.card,
@@ -130,20 +143,22 @@ export const FocusableCard = memo(function FocusableCard({
                   <Text style={styles.posterLetter}>{title.charAt(0).toUpperCase()}</Text>
                 </View>
               )}
-              <LinearGradient
-                colors={['transparent', 'rgba(0,0,0,0.85)']}
-                style={styles.posterFooter}
-                pointerEvents="none"
-              >
-                <Text style={[styles.posterTitle, isTV && styles.posterTitleTV]} numberOfLines={2}>
-                  {title}
-                </Text>
-                {subtitle ? (
-                  <Text style={styles.posterSubtitle} numberOfLines={1}>
-                    {subtitle}
+              {titleBelow ? null : (
+                <LinearGradient
+                  colors={['transparent', 'rgba(0,0,0,0.85)']}
+                  style={styles.posterFooter}
+                  pointerEvents="none"
+                >
+                  <Text style={[styles.posterTitle, isTV && styles.posterTitleTV]} numberOfLines={2}>
+                    {title}
                   </Text>
-                ) : null}
-              </LinearGradient>
+                  {subtitle ? (
+                    <Text style={styles.posterSubtitle} numberOfLines={1}>
+                      {subtitle}
+                    </Text>
+                  ) : null}
+                </LinearGradient>
+              )}
               {rating && rating > 0 ? (
                 <View style={[styles.rating, isTV && styles.ratingTV]} accessibilityLabel={`Note ${rating.toFixed(1)} sur 10`}>
                   <Text style={[styles.ratingText, isTV && styles.ratingTextTV]}>★ {rating.toFixed(1)}</Text>
@@ -184,6 +199,22 @@ export const FocusableCard = memo(function FocusableCard({
             </>
           )}
         </Animated.View>
+        {isPoster && titleBelow ? (
+          <View style={styles.below}>
+            <Text
+              style={[styles.belowTitle, isTV && styles.belowTitleTV, focused && styles.belowTitleFocused]}
+              numberOfLines={1}
+            >
+              {title}
+            </Text>
+            {subtitle ? (
+              <Text style={[styles.belowSubtitle, isTV && styles.belowTitleTV]} numberOfLines={1}>
+                {subtitle}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+        </>
       )}
     </Pressable>
   );
@@ -280,6 +311,31 @@ const styles = StyleSheet.create({
   },
   posterTitleTV: {
     fontSize: 15,
+  },
+  below: {
+    paddingHorizontal: 2,
+  },
+  belowTitle: {
+    height: POSTER_TITLE_HEIGHT.mobile,
+    lineHeight: POSTER_TITLE_HEIGHT.mobile,
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  belowTitleTV: {
+    height: POSTER_TITLE_HEIGHT.tv,
+    lineHeight: POSTER_TITLE_HEIGHT.tv,
+    fontSize: 13,
+  },
+  belowTitleFocused: {
+    color: FOCUS_COLOR,
+    fontWeight: '800',
+  },
+  belowSubtitle: {
+    height: POSTER_TITLE_HEIGHT.mobile,
+    lineHeight: POSTER_TITLE_HEIGHT.mobile,
+    color: 'rgba(255,255,255,0.6)',
+    fontSize: 11,
   },
   posterSubtitle: {
     color: 'rgba(255,255,255,0.75)',
