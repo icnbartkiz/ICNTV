@@ -29,6 +29,8 @@ export interface FocusableCardProps {
   imageUri?: string;
   /** Pastille en haut à droite (« Disponible », « ⭐ »…). */
   badge?: string;
+  /** Note sur 10 : badge « ★ 8.2 » en haut à gauche (masqué sans note). */
+  rating?: number;
   /** Progression de visionnage 0-1 (barre en bas de l'affiche). */
   progress?: number;
   /** Couleur de la barre de progression (rouge par défaut). */
@@ -54,6 +56,7 @@ export const FocusableCard = memo(function FocusableCard({
   variant = 'card',
   imageUri,
   badge,
+  rating,
   progress,
   progressColor,
   imageFit = 'cover',
@@ -141,6 +144,11 @@ export const FocusableCard = memo(function FocusableCard({
                   </Text>
                 ) : null}
               </LinearGradient>
+              {rating && rating > 0 ? (
+                <View style={[styles.rating, isTV && styles.ratingTV]} accessibilityLabel={`Note ${rating.toFixed(1)} sur 10`}>
+                  <Text style={[styles.ratingText, isTV && styles.ratingTextTV]}>★ {rating.toFixed(1)}</Text>
+                </View>
+              ) : null}
               {badge ? (
                 <View style={styles.badge}>
                   <Text style={styles.badgeText}>{badge}</Text>
@@ -285,6 +293,28 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
+  },
+  rating: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  ratingTV: {
+    top: 8,
+    left: 8,
+    paddingHorizontal: 7,
+  },
+  ratingText: {
+    color: '#FFD54F',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  ratingTextTV: {
+    fontSize: 13,
   },
   badgeText: {
     color: '#fff',

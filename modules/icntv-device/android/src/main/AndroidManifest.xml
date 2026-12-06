@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <!-- Serveur local « Envoyer depuis mon téléphone ». -->
+  <uses-permission android:name="android.permission.INTERNET" />
 
   <!--
     Visibilité des paquets (Android 11+) : nécessaire pour lancer le client VPN

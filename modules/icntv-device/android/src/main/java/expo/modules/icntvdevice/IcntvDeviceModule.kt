@@ -17,14 +17,42 @@ private val VPN_INTERFACE = Regex("""^(tun|tap|ppp|wg|ipsec|utun)\d*.*""", Regex
 /**
  * Fonctions Android utilisées par ICNTV :
  * - état VPN fiable (expo-network classe un VPN sur Wi-Fi comme « WIFI ») ;
- * - lancement d'une application, y compris les applis Android TV (Leanback).
+ * - lancement d'une application, y compris les applis Android TV (Leanback) ;
+ * - mini serveur HTTP local pour configurer une playlist depuis un téléphone.
  */
 class IcntvDeviceModule : Module() {
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
 
+  private var configServer: ConfigServer? = null
+
+  private fun stopConfigServer() {
+    configServer?.stop()
+    configServer = null
+  }
+
   override fun definition() = ModuleDefinition {
     Name("IcntvDevice")
+
+    Events("onConfigReceived")
+
+    OnDestroy { stopConfigServer() }
+
+    /**
+     * Démarre le serveur de configuration (un seul à la fois). Le marqueur
+     * `{{TOKEN}}` de `formHtml` est remplacé par le jeton de session.
+     */
+    AsyncFunction("startConfigServer") { formHtml: String, doneHtml: String, preferredPort: Int ->
+      stopConfigServer()
+      val server = ConfigServer(formHtml, doneHtml) { fields ->
+        sendEvent("onConfigReceived", mapOf("fields" to fields))
+      }
+      val port = server.start(preferredPort)
+      configServer = server
+      mapOf("port" to port, "token" to server.token)
+    }
+
+    Function("stopConfigServer") { stopConfigServer() }
 
     Function("getVpnInfo") {
       val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

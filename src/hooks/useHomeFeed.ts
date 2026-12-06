@@ -13,6 +13,7 @@ import {
   pickHero,
   pickSeed,
   similarTo,
+  trendingOf,
   withDetails,
   type DiscoveryCatalog,
   type DiscoveryItem,
@@ -118,8 +119,14 @@ export function useHomeFeed(profileId: string) {
       continueItems: continueWatching(catalog, library.progress),
       live: liveShortcuts(catalog, library.favorites, library.history),
       myList: myList(catalog, library.favorites),
-      best: bestReleases(catalog, trending),
-      latest: latestAdded(catalog),
+      // Films et séries ne sont jamais mélangés dans une même ligne.
+      trendingMovies: trendingOf(trending, 'vod'),
+      trendingSeries: trendingOf(trending, 'series'),
+      // Sans TMDB : les mieux notés de chaque type à la place des tendances.
+      topMovies: bestReleases(catalog, [], 'vod'),
+      topSeries: bestReleases(catalog, [], 'series'),
+      latestMovies: latestAdded(catalog, undefined, 'vod'),
+      latestSeries: latestAdded(catalog, undefined, 'series'),
     };
   }, [catalog, library, trending]);
 

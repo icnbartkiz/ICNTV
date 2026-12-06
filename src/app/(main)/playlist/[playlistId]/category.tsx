@@ -13,7 +13,7 @@ import { usePinPrompt } from '@/hooks/usePinPrompt';
 import { getCategoryItems } from '@/services/catalog';
 import { listFavorites, toggleFavorite } from '@/storage/libraryRepository';
 import { getPlaylist } from '@/storage/playlistRepository';
-import { openMediaDetail } from '@/utils/navigation';
+import { goBack, openMediaDetail } from '@/utils/navigation';
 import { colors } from '@/theme';
 import type { CatalogItem, Category, ContentKind, Playlist } from '@/types/models';
 
@@ -53,7 +53,7 @@ export default function CategoryScreen() {
     void parental.requestAccess(category).then((granted) => {
       if (!active) return;
       if (granted) setAccess('granted');
-      else router.back();
+      else goBack();
     });
     return () => {
       active = false;

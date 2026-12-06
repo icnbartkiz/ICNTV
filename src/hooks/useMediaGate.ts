@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { router } from 'expo-router';
+
 
 import { useActiveProfile } from '@/context/ProfileContext';
 import { useParentalControl } from './useParentalControl';
@@ -7,6 +7,7 @@ import type { usePinPrompt } from './usePinPrompt';
 import { getCategories } from '@/services/catalog';
 import { getPlaylist } from '@/storage/playlistRepository';
 import type { Category, ContentKind, Playlist } from '@/types/models';
+import { goBack } from '@/utils/navigation';
 
 type AskPin = ReturnType<typeof usePinPrompt>['askPin'];
 
@@ -40,7 +41,7 @@ export function useMediaGate(
       }
       const category: Category = { id: categoryId, kind, name: name ?? '' };
       if (categoryId && !(await parental.requestAccess(category))) {
-        router.back();
+        goBack();
         return;
       }
       if (active) setState({ playlist, category });

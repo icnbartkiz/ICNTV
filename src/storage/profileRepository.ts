@@ -2,8 +2,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { storageKeys } from './keys';
 import { readJson, removeKeys, updateJson } from './jsonStore';
-import { listPlaylists } from './playlistRepository';
-import { parentalPinStore, playlistSecretStore, profilePinStore } from './secureStore';
+import { listPlaylists, removeProfileFromPlaylists } from './playlistRepository';
+import { parentalPinStore, profilePinStore } from './secureStore';
 import type { Profile, ProfileAvatar } from '@/types/models';
 import { createId } from '@/utils/id';
 
@@ -65,12 +65,14 @@ export async function setParentalPin(id: string, pin: string | null): Promise<vo
   );
 }
 
-/** Supprime le profil et toutes ses données (playlists, secrets, favoris, historique, verrous). */
+/**
+ * Supprime le profil et toutes ses données (favoris, historique, progression,
+ * verrous, playlists privées). Ses playlists partagées restent aux autres profils.
+ */
 export async function deleteProfile(id: string): Promise<void> {
   const playlists = await listPlaylists(id);
-  await Promise.all(playlists.map((p) => playlistSecretStore.remove(p.id)));
+  await removeProfileFromPlaylists(id);
   await removeKeys([
-    storageKeys.playlists(id),
     storageKeys.favorites(id),
     storageKeys.history(id),
     storageKeys.progress(id),

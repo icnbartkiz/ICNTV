@@ -32,7 +32,8 @@ function RootStack() {
         <Stack.Screen name="profile-editor" options={{ title: 'Profil' }} />
         {/* Accessible uniquement avec un profil actif ; retiré de l'historique sinon. */}
         <Stack.Protected guard={!!activeProfile}>
-          <Stack.Screen name="(main)" options={{ headerShown: false }} />
+          {/* Pas de geste « retour » vers « Qui regarde ? » : on change de profil via le menu. */}
+          <Stack.Screen name="(main)" options={{ headerShown: false, gestureEnabled: false }} />
         </Stack.Protected>
       </Stack>
   );

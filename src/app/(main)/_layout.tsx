@@ -5,7 +5,8 @@ import { colors } from '@/theme';
 
 /**
  * Routes nécessitant un profil actif (protégées par `Stack.Protected` dans le
- * layout racine). Le `return null` évite de rendre les écrans pendant la frame
+ * layout racine). Les fiches, le lecteur et la gestion des playlists sont
+ * empilés au-dessus des onglets : Retour revient toujours à l'écran précédent. Le `return null` évite de rendre les écrans pendant la frame
  * où le profil vient d'être retiré.
  */
 export default function MainLayout() {
@@ -21,8 +22,8 @@ export default function MainLayout() {
         contentStyle: { backgroundColor: colors.background },
       }}
     >
-      <Stack.Screen name="home" options={{ title: 'ICNTV' }} />
-      <Stack.Screen name="settings" options={{ title: 'Paramètres ICNTV' }} />
+      {/* Destinations principales (barre inférieure mobile / rail latéral TV). */}
+      <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'ICNTV' }} />
       <Stack.Screen name="playlist/add" options={{ title: 'Ajouter une playlist' }} />
       <Stack.Screen name="playlist/[playlistId]/index" options={{ title: 'Playlist' }} />
       <Stack.Screen name="playlist/[playlistId]/category" options={{ title: 'Catégorie' }} />

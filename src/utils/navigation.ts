@@ -3,6 +3,15 @@ import { router } from 'expo-router';
 import type { CatalogItem, Playlist } from '@/types/models';
 
 /**
+ * Retour à l'écran précédent exact. L'accueil n'est utilisé qu'en dernier
+ * recours, si l'historique de navigation est réellement vide.
+ */
+export function goBack() {
+  if (router.canGoBack()) router.back();
+  else router.navigate('/home');
+}
+
+/**
  * Ouvre la fiche d'un film ou d'une série.
  * Les séries Xtream ont une fiche avec saisons / épisodes ; les « séries » d'une
  * playlist M3U sont des vidéos uniques et utilisent la fiche film.

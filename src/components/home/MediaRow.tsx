@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { FlatList, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
 
 import { FocusableCard } from '@/components/FocusableCard';
 import { colors } from '@/theme';
@@ -11,6 +11,8 @@ export interface RowCard {
   image?: string;
   imageFit?: 'cover' | 'contain';
   badge?: string;
+  /** Note sur 10 (badge « ★ 8.2 »). */
+  rating?: number;
   progress?: number;
   /** Métadonnées affichées au focus D-Pad (note, année…). */
   meta?: string;
@@ -93,6 +95,8 @@ export const MediaRow = memo(function MediaRow({ title, cards, variant, isTV, on
           </Text>
         ) : null}
       </View>
+      {/* TV : en revenant sur la ligne, le focus retrouve la dernière carte visitée. */}
+      <TVFocusGuideView autoFocus={isTV}>
       <FlatList
         ref={listRef}
         horizontal
@@ -113,6 +117,7 @@ export const MediaRow = memo(function MediaRow({ title, cards, variant, isTV, on
             imageUri={item.image}
             imageFit={item.imageFit}
             badge={item.badge}
+            rating={item.rating}
             progress={item.progress}
             progressColor="#00D2FF"
             color={colors.surfaceAlt}
@@ -123,6 +128,7 @@ export const MediaRow = memo(function MediaRow({ title, cards, variant, isTV, on
           />
         )}
       />
+      </TVFocusGuideView>
     </View>
   );
 });

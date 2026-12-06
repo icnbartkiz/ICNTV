@@ -7,6 +7,7 @@ import {
   useDeviceSettings,
   type LiveFormatPreference,
   type PlayerPreference,
+  type TrailerLanguage,
 } from '@/storage/deviceSettings';
 import { colors } from '@/theme';
 
@@ -14,6 +15,12 @@ const FORMAT_HELP: Record<LiveFormatPreference, string> = {
   auto: 'Utilise le format défini dans chaque playlist Xtream (MPEG-TS par défaut).',
   ts: 'MPEG-TS : le plus compatible et le plus réactif au zapping.',
   m3u8: 'HLS : utile si le serveur coupe les flux .ts ou derrière certains VPN / proxys.',
+};
+
+const TRAILER_HELP: Record<TrailerLanguage, string> = {
+  fr: 'Bandes-annonces françaises (VF ou VOSTFR) en priorité ; anglais en repli si aucune n’existe.',
+  en: 'Bandes-annonces américaines / anglaises (en-US) en priorité.',
+  original: 'Bande-annonce dans la langue originale de l’œuvre (VO) ; anglais en repli.',
 };
 
 /** Paramètres › Lecture & Formats (réglages de l'appareil, tous profils). */
@@ -34,6 +41,20 @@ export function PlaybackSection() {
         }))}
       />
       <Text style={styles.help}>{FORMAT_HELP[settings.liveFormat]} Les URL Xtream sont adaptées à la volée.</Text>
+
+      <Text style={styles.label}>Langue préférée des bandes-annonces</Text>
+      <SegmentedTabs<TrailerLanguage>
+        value={settings.trailerLanguage}
+        onChange={(trailerLanguage) => void updateDeviceSettings({ trailerLanguage })}
+        options={[
+          { value: 'fr', label: 'Français (VF/VOSTFR)' },
+          { value: 'en', label: 'Anglais (en-US)' },
+          { value: 'original', label: 'Langue originale' },
+        ]}
+      />
+      <Text style={styles.help}>
+        {TRAILER_HELP[settings.trailerLanguage]} Le bouton indique la langue trouvée (FR, VO…).
+      </Text>
 
       <Text style={styles.label}>Lecteur vidéo par défaut</Text>
       <SegmentedTabs<PlayerPreference>

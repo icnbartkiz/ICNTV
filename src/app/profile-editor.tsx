@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, StyleSheet, Text, View } from 'react-native';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 
@@ -7,11 +7,19 @@ import { Focusable } from '@/components/Focusable';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { Screen } from '@/components/Screen';
 import { TextField } from '@/components/TextField';
+import { ToggleRow } from '@/components/ToggleRow';
 import { useProfiles } from '@/context/ProfileContext';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
+import {
+  describeSharing,
+  isVisibleTo,
+  listAllPlaylists,
+  setProfileAccess,
+} from '@/storage/playlistRepository';
 import type { PinChange } from '@/storage/profileRepository';
+import { profilePinStore } from '@/storage/secureStore';
 import { AVATAR_COLORS, AVATAR_EMOJIS, colors } from '@/theme';
-import type { ProfileAvatar as Avatar } from '@/types/models';
+import type { ProfileAvatar as Avatar, Playlist } from '@/types/models';
 
 /** Création (sans `id`) ou édition (avec `id`) d'un profil. */
 export default function ProfileEditorScreen() {
@@ -29,6 +37,51 @@ export default function ProfileEditorScreen() {
   const [saving, setSaving] = useState(false);
 
   const willHavePin = pinChange === undefined ? !!existing?.hasPin : pinChange !== null;
+
+  // --- Playlists accessibles à ce profil ----------------------------------------
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [access, setAccess] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    let active = true;
+    void listAllPlaylists().then((list) => {
+      if (!active) return;
+      setPlaylists(list);
+      setAccess(
+        Object.fromEntries(
+          list.map((p) => [p.id, existing ? isVisibleTo(p, existing.id) : p.sharedWith === 'all']),
+        ),
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [existing]);
+
+  const toggleAccess = async (playlist: Playlist, allowed: boolean) => {
+    // Ouvrir une playlist privée d'un autre profil exige le PIN de ce profil.
+    const owner = profiles.find((p) => p.id === playlist.ownerProfileId);
+    const wasVisible = existing ? isVisibleTo(playlist, existing.id) : playlist.sharedWith === 'all';
+    if (allowed && !wasVisible && owner?.hasPin) {
+      const pin = await askPin({
+        title: `Playlist de « ${owner.name} »`,
+        subtitle: `Code PIN du profil ${owner.name} pour partager « ${playlist.name} »`,
+        mode: { type: 'verify', verify: (p) => profilePinStore.verify(owner.id, p) },
+      });
+      if (pin === null) return;
+    }
+    setAccess((prev) => ({ ...prev, [playlist.id]: allowed }));
+  };
+
+  const applyAccess = async (profileId: string) => {
+    for (const p of playlists) {
+      if (p.ownerProfileId === profileId) continue;
+      const before = existing ? isVisibleTo(p, profileId) : p.sharedWith === 'all';
+      if (access[p.id] !== undefined && access[p.id] !== before) {
+        await setProfileAccess(p.id, profileId, access[p.id]);
+      }
+    }
+  };
 
   const definePin = async () => {
     const pin = await askPin({
@@ -50,8 +103,13 @@ export default function ProfileEditorScreen() {
     }
     setSaving(true);
     try {
-      if (existing) await updateProfile(existing.id, { name, avatar }, pinChange);
-      else await createProfile({ name, avatar }, pinChange);
+      if (existing) {
+        await updateProfile(existing.id, { name, avatar }, pinChange);
+        await applyAccess(existing.id);
+      } else {
+        const created = await createProfile({ name, avatar }, pinChange);
+        await applyAccess(created.id);
+      }
       router.back();
     } catch (error) {
       Alert.alert('Erreur', error instanceof Error ? error.message : 'Enregistrement impossible.');
@@ -64,7 +122,7 @@ export default function ProfileEditorScreen() {
     if (!existing) return;
     Alert.alert(
       `Supprimer « ${existing.name} » ?`,
-      'Ses playlists, favoris, historique et réglages parentaux seront définitivement effacés.',
+      'Ses playlists privées, favoris, historique et réglages parentaux seront définitivement effacés. Ses playlists partagées restent accessibles aux autres profils.',
       [
         { text: 'Annuler', style: 'cancel' },
         {
@@ -147,6 +205,34 @@ export default function ProfileEditorScreen() {
           <Button label="Retirer le code PIN" variant="ghost" onPress={() => setPinChange(null)} />
         ) : null}
       </View>
+
+      {playlists.length > 0 ? (
+        <>
+          <Text style={styles.section}>Playlists accessibles</Text>
+          <Text style={styles.help}>
+            Favoris, historique et reprise de lecture restent propres à chaque profil, même sur une
+            playlist partagée.
+          </Text>
+          {playlists.map((p) => {
+            const owner = profiles.find((o) => o.id === p.ownerProfileId);
+            const isOwner = !!existing && p.ownerProfileId === existing.id;
+            return (
+              <ToggleRow
+                key={p.id}
+                label={p.name}
+                description={
+                  isOwner
+                    ? 'Ajoutée par ce profil (toujours accessible)'
+                    : `${describeSharing(p)}${owner ? ` · ajoutée par ${owner.name}${owner.hasPin ? ' 🔒' : ''}` : ''}`
+                }
+                value={isOwner || !!access[p.id]}
+                disabled={isOwner}
+                onChange={(v) => void toggleAccess(p, v)}
+              />
+            );
+          })}
+        </>
+      ) : null}
 
       <Button
         label={existing ? 'Enregistrer' : 'Créer le profil'}

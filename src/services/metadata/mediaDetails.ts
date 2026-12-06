@@ -5,6 +5,7 @@
  */
 import { getXtreamClient } from '../catalog';
 import { registerLocalCast } from '../mediaIndex';
+import { rememberTmdbRating } from '../ratings';
 import { toNumber, type XtreamEpisode } from '../xtreamApi';
 import {
   getTmdbMovie,
@@ -210,6 +211,7 @@ export async function getMovieDetails(playlist: Playlist, item: CatalogItem): Pr
   const details = await enrich(base, tmdbId);
   if (details.enriched) {
     registerLocalCast(playlist.id, item.id, [...details.cast, ...details.directors].map((p) => p.name));
+    rememberTmdbRating(`${playlist.id}:${item.kind}:${item.id}`, details.rating);
   }
   return details;
 }
@@ -265,6 +267,7 @@ export async function getSeriesDetails(playlist: Playlist, item: CatalogItem): P
   registerLocalCast(playlist.id, item.id, [...people.cast, ...people.directors].map((p) => p.name));
 
   const details = await enrich(base, toNumber(i.tmdb) ?? undefined);
+  if (details.enriched) rememberTmdbRating(`${playlist.id}:series:${item.id}`, details.rating);
   return { ...details, seasons };
 }
 

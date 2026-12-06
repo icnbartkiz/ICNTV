@@ -11,6 +11,7 @@ import { MediaHero } from '@/components/media/MediaHero';
 import { TrailerModal } from '@/components/media/TrailerModal';
 import { ErrorView, LoadingView } from '@/components/StateViews';
 import { useActiveProfile } from '@/context/ProfileContext';
+import { useTrailer } from '@/hooks/useTrailer';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { useMediaGate } from '@/hooks/useMediaGate';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
@@ -34,7 +35,7 @@ import {
 import { colors } from '@/theme';
 import type { CatalogItem } from '@/types/models';
 import { formatDuration } from '@/utils/mediaTitle';
-import { openPlayer } from '@/utils/navigation';
+import { goBack, openPlayer } from '@/utils/navigation';
 
 type Params = {
   playlistId: string;
@@ -59,6 +60,7 @@ export default function SeriesDetailScreen() {
   const [progress, setProgress] = useState<ProgressMap>({});
   const [favorite, setFavorite] = useState(false);
   const [trailer, setTrailer] = useState<string | null>(null);
+  const trailerInfo = useTrailer(details);
 
   const item: CatalogItem = useMemo(
     () => ({ id: p.itemId, name: p.name, kind: 'series', categoryId: p.categoryId ?? '', logo: p.logo || undefined }),
@@ -157,7 +159,7 @@ export default function SeriesDetailScreen() {
     });
 
   const failure = error ?? gate.error;
-  if (failure) return <ErrorView message={failure} onRetry={() => router.back()} />;
+  if (failure) return <ErrorView message={failure} onRetry={() => goBack()} />;
   if (!details) {
     return (
       <View style={styles.root}>
@@ -183,11 +185,11 @@ export default function SeriesDetailScreen() {
                   hasTVPreferredFocus
                 />
               ) : null}
-              {details.trailerYoutubeId ? (
+              {trailerInfo.youtubeId ? (
                 <Button
-                  label="🎬 Bande-annonce"
+                  label={trailerInfo.label}
                   variant="secondary"
-                  onPress={() => setTrailer(details.trailerYoutubeId ?? null)}
+                  onPress={() => setTrailer(trailerInfo.youtubeId ?? null)}
                 />
               ) : null}
               <Button
@@ -233,7 +235,11 @@ export default function SeriesDetailScreen() {
           )}
         </View>
       </ScrollView>
-      <TrailerModal youtubeId={trailer} title={details.title} onClose={() => setTrailer(null)} />
+      <TrailerModal
+        youtubeId={trailer}
+        title={trailerInfo.tag ? `${details.title} · ${trailerInfo.tag}` : details.title}
+        onClose={() => setTrailer(null)}
+      />
       {pinPrompt}
     </View>
   );

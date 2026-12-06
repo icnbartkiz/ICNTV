@@ -6,6 +6,8 @@ import { readJson, writeJson } from './jsonStore';
 /** Format des flux TV en direct : `auto` = format choisi dans chaque playlist. */
 export type LiveFormatPreference = 'auto' | 'ts' | 'm3u8';
 export type PlayerPreference = 'internal' | 'external';
+/** Langue prioritaire des bandes-annonces TMDB (repli automatique sur l'anglais). */
+export type TrailerLanguage = 'fr' | 'en' | 'original';
 
 /** Réglages propres à l'appareil (TV / mobile), communs à tous les profils. */
 export interface DeviceSettings {
@@ -13,12 +15,14 @@ export interface DeviceSettings {
   player: PlayerPreference;
   /** Paquet Android du client VPN favori (ex. com.wireguard.android). */
   vpnPackage: string | null;
+  trailerLanguage: TrailerLanguage;
 }
 
 export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
   liveFormat: 'auto',
   player: 'internal',
   vpnPackage: null,
+  trailerLanguage: 'fr',
 };
 
 let current: DeviceSettings = DEFAULT_DEVICE_SETTINGS;

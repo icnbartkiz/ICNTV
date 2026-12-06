@@ -8,6 +8,7 @@
  */
 import { getCategories } from './catalog';
 import { getMediaIndex, matchCredit, type IndexedMedia, type MediaIndex } from './mediaIndex';
+import { rememberTmdbRating } from './ratings';
 import {
   getMovieDetails,
   getSeriesDetails,
@@ -211,7 +212,9 @@ export function getDetails(d: Pick<DiscoveryItem, 'key' | 'playlist' | 'item'>):
         ? getSeriesDetails(d.playlist, d.item)
         : getMovieDetails(d.playlist, d.item);
     detailsCache.set(d.key, pending);
-    pending.catch(() => detailsCache.delete(d.key));
+    pending
+      .then((details) => details.enriched && rememberTmdbRating(d.key, details.rating))
+      .catch(() => detailsCache.delete(d.key));
   }
   return pending;
 }
@@ -230,13 +233,15 @@ export function withDetails(item: DiscoveryItem, details: MediaDetails): Discove
     tmdbId: details.tmdbId ?? item.tmdbId,
     durationMin: details.durationMin ?? item.durationMin,
     trailerYoutubeId: details.trailerYoutubeId ?? item.trailerYoutubeId,
-    moods: details.genres.length > 0 ? moodsOf(details.genres, item.categoryName) : item.moods,
+    // Union : genres TMDB de la fiche + genres déjà connus (playlist, catégorie).
+    moods: [...new Set([...item.moods, ...moodsOf(details.genres, item.categoryName)])],
   };
 }
 
 // --- TMDB : tendances croisées avec le catalogue ---------------------------------------
 
 function fromTmdb(item: DiscoveryItem, t: TmdbListItem): DiscoveryItem {
+  rememberTmdbRating(item.key, t.vote_average);
   const genres = (t.genre_ids ?? []).map((id) => TMDB_GENRE_NAMES[id]).filter((g): g is string => !!g);
   return {
     ...item,
@@ -290,11 +295,20 @@ export async function getTrending(catalog: DiscoveryCatalog): Promise<DiscoveryI
 const ROW_SIZE = 20;
 const currentYear = () => new Date().getFullYear();
 
-/** Derniers ajouts (`added` Xtream) ; M3U : fin de playlist = ajouts récents. */
-export function latestAdded(catalog: DiscoveryCatalog, limit = ROW_SIZE): DiscoveryItem[] {
-  const dated = catalog.items.filter((i) => i.addedAt);
+/**
+ * Derniers ajouts (`added` Xtream, du plus récent au plus ancien) ; M3U : fin
+ * de playlist = ajouts récents. `kind` : uniquement les films ou les séries.
+ */
+export function latestAdded(catalog: DiscoveryCatalog, limit = ROW_SIZE, kind?: 'vod' | 'series'): DiscoveryItem[] {
+  const pool = kind ? catalog.items.filter((i) => i.kind === kind) : catalog.items;
+  const dated = pool.filter((i) => i.addedAt);
   if (dated.length > 0) return [...dated].sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0)).slice(0, limit);
-  return catalog.items.slice(-limit).reverse();
+  return pool.slice(-limit).reverse();
+}
+
+/** Tendances TMDB d'un seul type (films OU séries), déjà croisées avec le catalogue. */
+export function trendingOf(trending: DiscoveryItem[], kind: 'vod' | 'series', limit = ROW_SIZE): DiscoveryItem[] {
+  return trending.filter((t) => t.kind === kind).slice(0, limit);
 }
 
 /** Hero : 5 tendances avec visuel, sinon les derniers ajouts HD / 4K. */
@@ -307,12 +321,17 @@ export function pickHero(catalog: DiscoveryCatalog, trending: DiscoveryItem[]): 
   return picks.filter((p, i) => picks.findIndex((q) => q.key === p.key) === i).slice(0, 5);
 }
 
-/** Tendances & meilleures sorties : triées par note puis par année. */
-export function bestReleases(catalog: DiscoveryCatalog, trending: DiscoveryItem[]): DiscoveryItem[] {
+/** Tendances & meilleures sorties : triées par note puis par année. `kind` : films OU séries. */
+export function bestReleases(
+  catalog: DiscoveryCatalog,
+  allTrending: DiscoveryItem[],
+  kind?: 'vod' | 'series',
+): DiscoveryItem[] {
+  const trending = kind ? allTrending.filter((t) => t.kind === kind) : allTrending;
   const byRatingThenYear = (a: DiscoveryItem, b: DiscoveryItem) =>
     (b.rating ?? 0) - (a.rating ?? 0) || (b.year ?? 0) - (a.year ?? 0);
   if (trending.length >= 6) return [...trending].sort(byRatingThenYear).slice(0, ROW_SIZE);
-  const rated = catalog.items.filter((i) => i.rating);
+  const rated = catalog.items.filter((i) => i.rating && (!kind || i.kind === kind));
   const recent = rated.filter((i) => i.year && i.year >= currentYear() - 2);
   const pool = recent.length >= 10 ? recent : rated;
   return [...trending, ...[...pool].sort(byRatingThenYear)]
@@ -476,8 +495,54 @@ export async function similarTo(
 
 export interface SurpriseFilters {
   format: 'vod' | 'series' | 'any';
-  mood: Mood | 'any';
+  /** Genres cochés ; vide = « Tous ». */
+  moods: Mood[];
+  /**
+   * `all` (défaut) : intersection stricte, le titre doit posséder TOUS les genres
+   * cochés. `any` : élargissement, au moins un des genres.
+   */
+  moodMatch: 'all' | 'any';
   duration: 'short' | 'standard' | 'any';
+}
+
+/**
+ * Le titre possède-t-il les genres demandés ? Ses genres combinent les genres
+ * TMDB (si enrichi) et les mots-clés de sa catégorie Xtream / M3U.
+ */
+export function matchesMoods(item: Pick<DiscoveryItem, 'moods'>, filters: Pick<SurpriseFilters, 'moods' | 'moodMatch'>): boolean {
+  if (filters.moods.length === 0) return true;
+  return filters.moodMatch === 'any'
+    ? filters.moods.some((m) => item.moods.includes(m))
+    : filters.moods.every((m) => item.moods.includes(m));
+}
+
+/** Format, genres et films déjà vus (la durée n'est connue qu'au tirage, sur la fiche). */
+function eligible(
+  base: DiscoveryItem,
+  item: DiscoveryItem,
+  filters: SurpriseFilters,
+  progress: ProgressMap,
+): boolean {
+  if (filters.format !== 'any' && base.kind !== filters.format) return false;
+  if (base.kind === 'vod' && progressRatio(progress[progressKey(base.playlist.id, 'vod', base.item.id)]) >= 0.9) {
+    return false;
+  }
+  return matchesMoods(item, filters);
+}
+
+/** Nombre de titres correspondant aux critères (compteur en temps réel). */
+export function countSurpriseMatches(
+  catalog: DiscoveryCatalog,
+  filters: SurpriseFilters,
+  progress: ProgressMap,
+  trending: DiscoveryItem[] = [],
+): number {
+  const trendingByKey = new Map(trending.map((t) => [t.key, t]));
+  let count = 0;
+  for (const base of catalog.items) {
+    if (eligible(base, trendingByKey.get(base.key) ?? base, filters, progress)) count++;
+  }
+  return count;
 }
 
 /** Moins de 1 h 45, ou « standard » jusqu'à ~2 h 15. */
@@ -495,7 +560,8 @@ export interface Suggestion {
  * Tire une proposition :
  * 1. catalogue autorisé, filtré par format, sans les films déjà vus à plus de 90 %
  *    ni les titres déjà proposés ;
- * 2. ambiance reconnue dans les genres / la catégorie (ou à vérifier sur la fiche) ;
+ * 2. genres cochés tous présents (intersection stricte) dans les genres TMDB / la
+ *    catégorie, revérifiés sur la fiche ;
  * 3. tirage pondéré favorisant les mieux notés (et les tendances TMDB) ;
  * 4. vérification de la durée et du genre sur la fiche des meilleurs candidats.
  */
@@ -509,36 +575,24 @@ export async function pickSuggestion(
   const trendingByKey = new Map(trending.map((t) => [t.key, t]));
   const recentYear = currentYear() - 3;
 
-  type Candidate = { item: DiscoveryItem; moodKnown: boolean; weight: number };
+  type Candidate = { item: DiscoveryItem; weight: number };
   const candidates: Candidate[] = [];
   for (const base of catalog.items) {
-    if (filters.format !== 'any' && base.kind !== filters.format) continue;
     if (exclude.has(base.key)) continue;
-    if (base.kind === 'vod' && progressRatio(progress[progressKey(base.playlist.id, 'vod', base.item.id)]) >= 0.9) {
-      continue;
-    }
     const item = trendingByKey.get(base.key) ?? base;
-    let moodKnown = true;
-    if (filters.mood !== 'any') {
-      if (item.moods.length > 0 && !item.moods.includes(filters.mood)) continue;
-      moodKnown = item.moods.length > 0;
-    }
+    if (!eligible(base, item, filters, progress)) continue;
     const rating = item.rating ?? 5.5;
     const weight =
       rating * rating *
-      (moodKnown && filters.mood !== 'any' ? 1.5 : 1) *
       (trendingByKey.has(base.key) ? 1.3 : 1) *
       (item.year && item.year >= recentYear ? 1.1 : 1) *
       (item.hd ? 1.05 : 1);
-    candidates.push({ item, moodKnown, weight });
+    candidates.push({ item, weight });
   }
   if (candidates.length === 0) return null;
 
-  // Genre reconnu d'abord ; les genres inconnus ne servent que s'il en manque.
-  const known = candidates.filter((c) => c.moodKnown);
-  const pool = known.length >= 3 ? known : candidates;
   // Tirage pondéré sans remise (Efraimidis-Spirakis) parmi les 120 meilleurs.
-  const ordered = [...pool]
+  const ordered = [...candidates]
     .sort((a, b) => b.weight - a.weight)
     .slice(0, 120)
     .map((c) => ({ c, k: Math.pow(Math.random(), 1 / c.weight) }))
@@ -562,10 +616,10 @@ export async function pickSuggestion(
       const suggestion: Suggestion = { item, details };
       const minutes = item.durationMin;
       const durationOk = maxMinutes === Infinity || (minutes !== undefined && minutes <= maxMinutes);
-      const moodOk = filters.mood === 'any' || c.moodKnown || item.moods.includes(filters.mood);
-      if (durationOk && moodOk) return suggestion;
-      // Durée inconnue mais genre correct : acceptable en dernier recours.
-      if (!fallback && moodOk && minutes === undefined) fallback = suggestion;
+      // Les genres ont déjà été vérifiés (ET strict) : la fiche ne fait qu'en ajouter.
+      if (durationOk) return suggestion;
+      // Durée inconnue : acceptable en dernier recours.
+      if (!fallback && minutes === undefined) fallback = suggestion;
     }
   }
   return fallback;

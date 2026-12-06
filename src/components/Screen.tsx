@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { ScrollView, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, type Edge } from 'react-native-safe-area-context';
 
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { colors } from '@/theme';
@@ -10,15 +10,21 @@ interface ScreenProps {
   /** Contenu défilant (formulaires). Désactiver pour les écrans à FlatList. */
   scroll?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
+  /** Bords protégés : sans 'bottom' dans les onglets (la barre gère l'encoche). */
+  edges?: Edge[];
 }
 
+const DEFAULT_EDGES: Edge[] = ['bottom', 'left', 'right'];
+/** Écrans affichés dans les onglets (barre de navigation en bas). */
+export const TAB_EDGES: Edge[] = ['left', 'right'];
+
 /** Conteneur d'écran : fond, safe area et marges overscan sur TV. */
-export function Screen({ children, scroll = false, contentStyle }: ScreenProps) {
+export function Screen({ children, scroll = false, contentStyle, edges = DEFAULT_EDGES }: ScreenProps) {
   const { isTV } = useDeviceType();
   const padding = isTV ? styles.paddingTV : styles.paddingMobile;
 
   return (
-    <SafeAreaView style={styles.root} edges={['bottom', 'left', 'right']}>
+    <SafeAreaView style={styles.root} edges={edges}>
       {scroll ? (
         <ScrollView
           contentContainerStyle={[padding, styles.scrollContent, contentStyle]}

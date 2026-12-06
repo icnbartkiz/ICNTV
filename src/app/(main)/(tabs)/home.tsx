@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
-  FlatList,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,11 +8,12 @@ import {
   View,
   type ScrollViewInstance,
 } from 'react-native';
-import { router, Stack, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
 import { Focusable } from '@/components/Focusable';
-import { FocusableCard } from '@/components/FocusableCard';
+import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { VpnBadge } from '@/components/VpnBadge';
 import { HeroBanner } from '@/components/home/HeroBanner';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
@@ -23,26 +23,30 @@ import { useDeviceType } from '@/hooks/useDeviceType';
 import { useHomeFeed } from '@/hooks/useHomeFeed';
 import { useVpnStatus } from '@/hooks/useVpnStatus';
 import { getDetails, type DiscoveryItem, type Suggestion } from '@/services/discovery';
+import { formatRating, resolveRating } from '@/services/ratings';
 import { toggleFavorite } from '@/storage/libraryRepository';
 import { listPlaylists } from '@/storage/playlistRepository';
 import { colors } from '@/theme';
 import type { Playlist } from '@/types/models';
 import { openDetail, playNow, resume, zapTo } from '@/utils/discoveryNavigation';
-import { describeAccount } from '@/utils/format';
 import { formatDuration } from '@/utils/mediaTitle';
 
 /** Reprise du carrousel du hero après 15 s sans interaction. */
 const IDLE_RESUME_MS = 15_000;
 
+type Section = { key: string; title: string; variant: 'poster' | 'landscape'; cards: RowCard[] };
+
 /**
- * Accueil « À la une » (écran par défaut après le choix du profil) :
- * hero vedette, lignes façon Netflix et assistant « Surprends-moi ».
+ * Accueil « À la une » (écran par défaut après le choix du profil) : barre
+ * supérieure (recherche globale, Surprends-moi, VPN, profil), hero vedette et
+ * lignes façon Netflix où films et séries ne sont jamais mélangés.
  * Aucun contenu d'une catégorie verrouillée n'y apparaît.
  */
 export default function HomeScreen() {
   const profile = useActiveProfile();
   const { signOut } = useProfiles();
   const { isTV, height } = useDeviceType();
+  const insets = useSafeAreaInsets();
   const vpn = useVpnStatus();
   const feed = useHomeFeed(profile.id);
   const { catalog, library, rows, reloadLibrary } = feed;
@@ -51,6 +55,8 @@ export default function HomeScreen() {
   const [surpriseOpen, setSurpriseOpen] = useState(false);
   const [screenFocused, setScreenFocused] = useState(true);
   const [idle, setIdle] = useState(true);
+  /** Le hero ne prend le focus qu'à la toute première arrivée sur l'accueil. */
+  const [initialFocus, setInitialFocus] = useState(true);
 
   const scrollRef = useRef<ScrollViewInstance>(null);
   const rowY = useRef<Record<string, number>>({});
@@ -65,12 +71,14 @@ export default function HomeScreen() {
       return () => {
         active = false;
         setScreenFocused(false);
+        setInitialFocus(false);
       };
     }, [profile.id]),
   );
 
   /** Navigation D-Pad ou toucher : le carrousel se met en pause. */
   const interact = useCallback(() => {
+    setInitialFocus(false);
     if (idleRef.current) {
       idleRef.current = false;
       setIdle(false);
@@ -125,6 +133,8 @@ export default function HomeScreen() {
     playNow(s.item, s.details, library.progress);
   };
 
+  const openSearch = () => router.navigate('/search');
+
   // --- Auto-scroll vertical (TV) : la ligne focalisée remonte vers le centre ----------
 
   const scrollToRow = useCallback(
@@ -135,6 +145,9 @@ export default function HomeScreen() {
     },
     [isTV, height],
   );
+  const scrollToTop = useCallback(() => {
+    if (isTV) scrollRef.current?.scrollTo({ y: 0, animated: true });
+  }, [isTV]);
 
   const rowWrapper = (key: string, content: ReactNode) => (
     <View
@@ -150,30 +163,34 @@ export default function HomeScreen() {
   // --- Cartes ------------------------------------------------------------------------
 
   const mediaCard = useCallback(
-    (d: DiscoveryItem): RowCard => ({
-      key: d.key,
-      title: d.title,
-      subtitle: [d.kind === 'series' ? 'Série' : 'Film', d.year].filter(Boolean).join(' · '),
-      image: d.poster,
-      badge: favoriteKeys.has(d.key) ? '✓' : d.hd ? 'HD' : undefined,
-      meta: [d.rating ? `★ ${d.rating.toFixed(1)}` : null, d.year ? String(d.year) : null, d.genres[0]]
-        .filter(Boolean)
-        .join('  ·  '),
-      loadMeta: async () => {
-        const details = await getDetails(d);
-        return [formatDuration(details.durationMin), details.rating && !d.rating ? `★ ${details.rating.toFixed(1)}` : null]
-          .filter(Boolean)
-          .join('  ·  ');
-      },
-      onPress: () => openDetail(d),
-      onLongPress: () => void toggleList(d),
-    }),
+    (d: DiscoveryItem): RowCard => {
+      const rating = resolveRating(d.key, d.rating);
+      return {
+        key: d.key,
+        title: d.title,
+        subtitle: [d.kind === 'series' ? 'Série' : 'Film', d.year].filter(Boolean).join(' · '),
+        image: d.poster,
+        rating,
+        badge: favoriteKeys.has(d.key) ? '✓' : d.hd ? 'HD' : undefined,
+        meta: [formatRating(rating), d.year ? String(d.year) : null, d.genres[0]].filter(Boolean).join('  ·  '),
+        loadMeta: async () => {
+          const details = await getDetails(d);
+          return [formatDuration(details.durationMin), !rating ? formatRating(details.rating) : null]
+            .filter(Boolean)
+            .join('  ·  ');
+        },
+        onPress: () => openDetail(d),
+        onLongPress: () => void toggleList(d),
+      };
+    },
     [favoriteKeys, toggleList],
   );
 
   const sections = useMemo(() => {
     if (!rows) return [];
-    const list: { key: string; title: string; variant: 'poster' | 'landscape'; cards: RowCard[] }[] = [
+    const trendingMovies = rows.trendingMovies.length > 0;
+    const trendingSeries = rows.trendingSeries.length > 0;
+    const list: Section[] = [
       {
         key: 'continue',
         title: '⏯ Reprendre la lecture',
@@ -203,13 +220,20 @@ export default function HomeScreen() {
         })),
       },
       { key: 'mylist', title: '📌 Ma Liste', variant: 'poster', cards: rows.myList.map(mediaCard) },
-      { key: 'best', title: '🔥 Tendances & Meilleures sorties', variant: 'poster', cards: rows.best.map(mediaCard) },
       {
-        key: 'latest',
-        title: '🆕 Derniers ajouts dans votre catalogue',
+        key: 'trending-movies',
+        title: trendingMovies ? '🔥 Tendances Films' : '⭐ Films les mieux notés',
         variant: 'poster',
-        cards: rows.latest.map(mediaCard),
+        cards: (trendingMovies ? rows.trendingMovies : rows.topMovies).map(mediaCard),
       },
+      {
+        key: 'trending-series',
+        title: trendingSeries ? '🔥 Tendances Séries' : '⭐ Séries les mieux notées',
+        variant: 'poster',
+        cards: (trendingSeries ? rows.trendingSeries : rows.topSeries).map(mediaCard),
+      },
+      { key: 'latest-movies', title: '🆕 Derniers ajouts — Films', variant: 'poster', cards: rows.latestMovies.map(mediaCard) },
+      { key: 'latest-series', title: '🆕 Derniers ajouts — Séries', variant: 'poster', cards: rows.latestSeries.map(mediaCard) },
     ];
     if (feed.seed && feed.similar.length > 0) {
       list.push({
@@ -224,31 +248,47 @@ export default function HomeScreen() {
 
   // --- Rendu ---------------------------------------------------------------------------
 
-  const heroHeight = isTV ? Math.round(height * 0.78) : Math.max(440, Math.min(Math.round(height * 0.66), 600));
+  const heroHeight = isTV ? Math.round(height * 0.72) : Math.max(420, Math.min(Math.round(height * 0.62), 580));
   const heroFromTrending = feed.trending.filter((t) => t.backdrop).length >= 3;
-  const cardSize = isTV ? { width: 300, height: 150 } : { width: 220, height: 120 };
+
+  const topBar = (
+    <View style={[styles.topBar, isTV ? styles.padTV : { paddingTop: insets.top + 8 }]}>
+      {isTV ? null : <Text style={styles.brand}>ICNTV</Text>}
+      <Focusable
+        onPress={openSearch}
+        onFocus={scrollToTop}
+        focusScale={1.02}
+        accessibilityLabel="Rechercher des chaînes, films et séries"
+        style={styles.search}
+      >
+        <Text style={styles.searchText} numberOfLines={1}>
+          🔍 {isTV ? 'Rechercher une chaîne, un film, une série…' : 'Chaînes, films, séries…'}
+        </Text>
+      </Focusable>
+      <Focusable
+        onPress={() => setSurpriseOpen(true)}
+        onFocus={scrollToTop}
+        focusScale={1.05}
+        accessibilityLabel="Surprends-moi : trouver un film"
+        style={styles.pill}
+      >
+        <Text style={styles.pillText}>{isTV ? '🎲 Surprends-moi' : '🎲'}</Text>
+      </Focusable>
+      <VpnBadge status={vpn.status} compact />
+      <Focusable
+        onPress={signOut}
+        onFocus={scrollToTop}
+        focusScale={1.08}
+        accessibilityLabel={`Profil ${profile.name} : changer de profil`}
+        style={styles.profile}
+      >
+        <ProfileAvatar avatar={profile.avatar} size={isTV ? 40 : 34} />
+      </Focusable>
+    </View>
+  );
 
   return (
     <View style={styles.root}>
-      <Stack.Screen
-        options={{
-          title: 'ICNTV',
-          headerRight: () => (
-            <View style={styles.headerRight}>
-              <Focusable
-                onPress={() => setSurpriseOpen(true)}
-                focusScale={1.05}
-                accessibilityLabel="Surprends-moi : trouver un film"
-                style={styles.headerButton}
-              >
-                <Text style={styles.headerButtonText}>🎲 Surprends-moi</Text>
-              </Focusable>
-              <VpnBadge status={vpn.status} compact />
-            </View>
-          ),
-        }}
-      />
-
       <ScrollView
         ref={scrollRef}
         style={styles.root}
@@ -256,6 +296,8 @@ export default function HomeScreen() {
         onTouchStart={interact}
         onScrollBeginDrag={interact}
       >
+        {topBar}
+
         {feed.hero.length > 0 ? (
           <HeroBanner
             slides={feed.hero}
@@ -268,7 +310,8 @@ export default function HomeScreen() {
             onInfo={openDetail}
             onToggleList={(d) => void toggleList(d)}
             onSurprise={() => setSurpriseOpen(true)}
-            onFocusHero={() => isTV && scrollRef.current?.scrollTo({ y: 0, animated: true })}
+            onFocusHero={scrollToTop}
+            takeInitialFocus={initialFocus}
           />
         ) : feed.loading && playlists.length > 0 ? (
           <View style={[styles.placeholder, { height: heroHeight * 0.6 }]}>
@@ -280,13 +323,17 @@ export default function HomeScreen() {
             <Text style={[styles.welcomeTitle, isTV && styles.welcomeTitleTV]}>Bonjour {profile.name} 👋</Text>
             <Text style={styles.muted}>
               {playlists.length === 0
-                ? 'Ajoutez un compte Xtream Codes ou une URL M3U pour remplir votre accueil.'
+                ? 'Ajoutez un compte Xtream Codes ou une URL M3U (ou demandez l’accès à une playlist partagée) pour remplir votre accueil.'
                 : feed.error
                   ? `Accueil indisponible : ${feed.error}`
                   : 'Aucun film ni série accessible pour ce profil (catégories verrouillées exclues).'}
             </Text>
             <View style={styles.actions}>
-              <Button label="＋ Ajouter une playlist" onPress={() => router.push('/playlist/add')} hasTVPreferredFocus />
+              <Button
+                label="＋ Ajouter une playlist"
+                onPress={() => router.push('/playlist/add')}
+                hasTVPreferredFocus={initialFocus}
+              />
             </View>
           </View>
         )}
@@ -303,52 +350,6 @@ export default function HomeScreen() {
             />,
           ),
         )}
-
-        {rowWrapper(
-          'playlists',
-          <View style={styles.block}>
-            <Text style={[styles.section, isTV && styles.padTV]}>📂 Mes playlists</Text>
-            <FlatList
-              horizontal
-              data={playlists}
-              keyExtractor={(p) => p.id}
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={[styles.row, isTV && styles.padTV]}
-              ListFooterComponent={
-                <FocusableCard
-                  isTV={isTV}
-                  title="＋ Ajouter"
-                  subtitle="Xtream Codes ou M3U"
-                  color={colors.surface}
-                  onPress={() => router.push('/playlist/add')}
-                  onFocus={() => scrollToRow('playlists')}
-                  style={cardSize}
-                />
-              }
-              renderItem={({ item }) => (
-                <FocusableCard
-                  isTV={isTV}
-                  title={item.name}
-                  subtitle={
-                    item.type === 'xtream'
-                      ? `Xtream Codes · ${item.account ? describeAccount(item.account).label : ''}`
-                      : `M3U · ${item.entryCount ?? '?'} entrées`
-                  }
-                  color={item.type === 'xtream' ? '#3A7BD5' : '#0EA5E9'}
-                  onPress={() => router.push({ pathname: '/playlist/[playlistId]', params: { playlistId: item.id } })}
-                  onFocus={() => scrollToRow('playlists')}
-                  style={cardSize}
-                />
-              )}
-            />
-          </View>,
-        )}
-
-        <View style={[styles.actions, styles.footer, isTV && styles.padTV]}>
-          <Button label="🎲 Surprends-moi" variant="secondary" onPress={() => setSurpriseOpen(true)} />
-          <Button label="⚙️ Paramètres" variant="secondary" onPress={() => router.push('/settings')} />
-          <Button label="👥 Changer de profil" variant="secondary" onPress={signOut} />
-        </View>
       </ScrollView>
 
       {surpriseOpen ? (
@@ -375,24 +376,49 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
-    paddingBottom: 48,
+    paddingBottom: 32,
     gap: 18,
   },
-  headerRight: {
+  topBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 20,
   },
-  headerButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+  brand: {
+    color: '#00D2FF',
+    fontSize: 16,
+    fontWeight: '900',
+    letterSpacing: 3,
+  },
+  search: {
+    flex: 1,
+    minHeight: 42,
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    borderRadius: 999,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+  },
+  searchText: {
+    color: colors.textMuted,
+    fontSize: 15,
+  },
+  pill: {
+    minHeight: 42,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
     borderRadius: 999,
     backgroundColor: 'rgba(0,210,255,0.16)',
   },
-  headerButtonText: {
+  pillText: {
     color: colors.text,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '800',
+  },
+  profile: {
+    borderRadius: 12,
   },
   placeholder: {
     alignItems: 'center',
@@ -413,29 +439,12 @@ const styles = StyleSheet.create({
     fontSize: 40,
   },
   padTV: {
-    paddingHorizontal: 64,
-  },
-  block: {
-    gap: 4,
-  },
-  section: {
-    color: colors.text,
-    fontSize: 18,
-    fontWeight: '800',
-    paddingHorizontal: 16,
-  },
-  row: {
-    gap: 14,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
+    paddingHorizontal: 48,
   },
   actions: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 10,
-  },
-  footer: {
-    paddingHorizontal: 16,
   },
   muted: {
     color: colors.textMuted,

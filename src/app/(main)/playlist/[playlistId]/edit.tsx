@@ -1,19 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
 import { SegmentedTabs } from '@/components/SegmentedTabs';
+import { SharingPicker } from '@/components/SharingPicker';
 import { LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
-import { useActiveProfile } from '@/context/ProfileContext';
+import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
 import { clearCatalogCache } from '@/services/catalog';
 import { clearEpgCache, getEpgSource, loadXmltvGuide } from '@/services/epg/epgService';
 import { isLikelyValidUrl } from '@/services/http';
-import { getPlaylist, updatePlaylist } from '@/storage/playlistRepository';
+import {
+  canManageSharing,
+  describeSharing,
+  getPlaylist,
+  setPlaylistSharing,
+  updatePlaylist,
+} from '@/storage/playlistRepository';
 import { colors } from '@/theme';
-import type { LiveStreamFormat, Playlist } from '@/types/models';
+import type { LiveStreamFormat, Playlist, PlaylistSharing } from '@/types/models';
+import { goBack } from '@/utils/navigation';
 
 type EpgMode = 'api' | 'xmltv';
 
@@ -32,6 +40,11 @@ export default function EditPlaylistScreen() {
 
 function EditForm({ playlist }: { playlist: Playlist }) {
   const profile = useActiveProfile();
+  const { profiles } = useProfiles();
+  const canShare = canManageSharing(playlist, profile.id);
+  const ownerId = playlist.ownerProfileId ?? profile.id;
+  const [sharing, setSharing] = useState<PlaylistSharing>(playlist.sharedWith ?? [ownerId]);
+  const ownerName = profiles.find((p) => p.id === playlist.ownerProfileId)?.name;
   const [name, setName] = useState(playlist.name);
   const [epgUrl, setEpgUrl] = useState(playlist.type === 'm3u' ? (playlist.epgUrl ?? '') : '');
   const [liveFormat, setLiveFormat] = useState<LiveStreamFormat>(
@@ -95,7 +108,8 @@ function EditForm({ playlist }: { playlist: Playlist }) {
     }
     setSaving(true);
     const next = draft();
-    await updatePlaylist(profile.id, playlist.id, next);
+    await updatePlaylist(playlist.id, next);
+    if (canShare) await setPlaylistSharing(playlist.id, sharing);
     if (next.type === 'xtream' && playlist.type === 'xtream' && next.liveFormat !== playlist.liveFormat) {
       clearCatalogCache(playlist.id); // les URLs des chaînes changent
     }
@@ -103,7 +117,7 @@ function EditForm({ playlist }: { playlist: Playlist }) {
       (next.type === 'm3u' && playlist.type === 'm3u' && next.epgUrl !== playlist.epgUrl) ||
       (next.type === 'xtream' && playlist.type === 'xtream' && next.useXmltv !== playlist.useXmltv);
     if (epgChanged && !result) clearEpgCache(playlist.id);
-    router.back();
+    goBack();
   };
 
   const canTest = playlist.type === 'm3u' ? isLikelyValidUrl(epgUrl) : epgMode === 'xmltv';
@@ -153,6 +167,16 @@ function EditForm({ playlist }: { playlist: Playlist }) {
               « xmltv.php » télécharge le guide complet une fois, puis le garde 12 h en cache.
             </Text>
           </>
+        )}
+
+        <Text style={styles.label}>Profils</Text>
+        {canShare ? (
+          <SharingPicker value={sharing} onChange={setSharing} ownerProfileId={ownerId} />
+        ) : (
+          <Text style={styles.help}>
+            {describeSharing(playlist)}
+            {ownerName ? ` · ajoutée par « ${ownerName} » (seul ce profil peut modifier le partage).` : '.'}
+          </Text>
         )}
 
         {testing ? (

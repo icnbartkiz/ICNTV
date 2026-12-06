@@ -8,6 +8,7 @@ import { MediaHero } from '@/components/media/MediaHero';
 import { TrailerModal } from '@/components/media/TrailerModal';
 import { ErrorView, LoadingView } from '@/components/StateViews';
 import { useActiveProfile } from '@/context/ProfileContext';
+import { useTrailer } from '@/hooks/useTrailer';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { useMediaGate } from '@/hooks/useMediaGate';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
@@ -16,7 +17,7 @@ import { listFavorites, toggleFavorite } from '@/storage/libraryRepository';
 import { getProgress, progressKey, resumePosition, type PlaybackProgress } from '@/storage/progressRepository';
 import { colors } from '@/theme';
 import type { CatalogItem, ContentKind } from '@/types/models';
-import { openPlayer } from '@/utils/navigation';
+import { goBack, openPlayer } from '@/utils/navigation';
 
 type Params = {
   playlistId: string;
@@ -41,6 +42,7 @@ export default function MovieDetailScreen() {
   const [favorite, setFavorite] = useState(false);
   const [progress, setProgress] = useState<PlaybackProgress | null>(null);
   const [trailer, setTrailer] = useState<string | null>(null);
+  const trailerInfo = useTrailer(details);
 
   const item: CatalogItem = {
     id: p.itemId,
@@ -115,7 +117,7 @@ export default function MovieDetailScreen() {
   const resumeAt = resumePosition(progress);
   const failure = error ?? gate.error;
 
-  if (failure) return <ErrorView message={failure} onRetry={() => router.back()} />;
+  if (failure) return <ErrorView message={failure} onRetry={() => goBack()} />;
   if (!details) {
     return (
       <View style={styles.root}>
@@ -142,11 +144,11 @@ export default function MovieDetailScreen() {
               {resumeAt > 0 ? (
                 <Button label="↺ Depuis le début" variant="secondary" onPress={() => play(true)} />
               ) : null}
-              {details.trailerYoutubeId ? (
+              {trailerInfo.youtubeId ? (
                 <Button
-                  label="🎬 Bande-annonce"
+                  label={trailerInfo.label}
                   variant="secondary"
-                  onPress={() => setTrailer(details.trailerYoutubeId ?? null)}
+                  onPress={() => setTrailer(trailerInfo.youtubeId ?? null)}
                 />
               ) : null}
               <Button
@@ -163,7 +165,11 @@ export default function MovieDetailScreen() {
           <CastRow people={[...details.directors, ...details.cast]} onPress={openPerson} />
         </View>
       </ScrollView>
-      <TrailerModal youtubeId={trailer} title={details.title} onClose={() => setTrailer(null)} />
+      <TrailerModal
+        youtubeId={trailer}
+        title={trailerInfo.tag ? `${details.title} · ${trailerInfo.tag}` : details.title}
+        onClose={() => setTrailer(null)}
+      />
       {pinPrompt}
     </View>
   );

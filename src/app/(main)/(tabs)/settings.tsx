@@ -1,12 +1,13 @@
 import { Alert, StyleSheet, Text, View } from 'react-native';
-import { router, Stack } from 'expo-router';
+import { router } from 'expo-router';
 
 import { Button } from '@/components/Button';
-import { Screen } from '@/components/Screen';
+import { Screen, TAB_EDGES } from '@/components/Screen';
 import { TmdbKeySection } from '@/components/TmdbKeySection';
 import { PlaybackSection } from '@/components/settings/PlaybackSection';
 import { VpnSection } from '@/components/settings/VpnSection';
-import { useActiveProfile } from '@/context/ProfileContext';
+import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
+import { useDeviceType } from '@/hooks/useDeviceType';
 import { useParentalPin } from '@/hooks/useParentalPin';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
 import { clearHistory } from '@/storage/libraryRepository';
@@ -14,6 +15,8 @@ import { colors } from '@/theme';
 
 export default function SettingsScreen() {
   const profile = useActiveProfile();
+  const { signOut } = useProfiles();
+  const { isTV } = useDeviceType();
   const { askPin, pinPrompt } = usePinPrompt();
   const parentalPin = useParentalPin(askPin);
 
@@ -35,8 +38,8 @@ export default function SettingsScreen() {
   };
 
   return (
-    <Screen scroll>
-      <Stack.Screen options={{ title: 'Paramètres ICNTV' }} />
+    <Screen scroll edges={TAB_EDGES}>
+      {isTV ? <Text style={styles.title}>Paramètres ICNTV</Text> : null}
       <Text style={styles.section}>Contrôle parental</Text>
       <Text style={styles.help}>
         {profile.hasParentalPin
@@ -67,13 +70,18 @@ export default function SettingsScreen() {
         )}
       </View>
 
-      <Text style={styles.section}>Profil</Text>
+      <Text style={styles.section}>Profil « {profile.name} »</Text>
+      <Text style={styles.help}>
+        Historique, reprise de lecture, Ma Liste et chaînes récentes sont propres à ce profil. Les
+        playlists accessibles se règlent dans « Modifier le profil » ou dans chaque playlist.
+      </Text>
       <View style={styles.row}>
         <Button
           label="Modifier le profil"
           variant="secondary"
           onPress={() => router.push({ pathname: '/profile-editor', params: { id: profile.id } })}
         />
+        <Button label="👥 Changer de profil" variant="secondary" onPress={signOut} />
         <Button
           label="Effacer l'historique"
           variant="secondary"
@@ -97,6 +105,11 @@ export default function SettingsScreen() {
 }
 
 const styles = StyleSheet.create({
+  title: {
+    color: colors.text,
+    fontSize: 26,
+    fontWeight: '900',
+  },
   section: {
     color: colors.text,
     fontSize: 20,

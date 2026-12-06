@@ -1,4 +1,4 @@
-import { requireOptionalNativeModule } from 'expo';
+import { NativeModule, requireOptionalNativeModule } from 'expo';
 
 export interface VpnInfo {
   /** Le réseau par défaut passe par un VPN (TRANSPORT_VPN). */
@@ -9,10 +9,24 @@ export interface VpnInfo {
   interfaces: string[];
 }
 
-interface IcntvDeviceModule {
+export interface ConfigServerSession {
+  port: number;
+  /** Jeton aléatoire exigé dans chaque requête (`?t=`). */
+  token: string;
+}
+
+type IcntvDeviceEvents = {
+  /** Formulaire envoyé depuis le navigateur du téléphone. */
+  onConfigReceived(event: { fields: Record<string, string> }): void;
+};
+
+declare class IcntvDeviceModule extends NativeModule<IcntvDeviceEvents> {
   getVpnInfo(): VpnInfo;
   isAppInstalled(packageName: string): boolean;
   launchApp(packageName: string): boolean;
+  /** `{{TOKEN}}` dans `formHtml` est remplacé par le jeton de session. */
+  startConfigServer(formHtml: string, doneHtml: string, preferredPort: number): Promise<ConfigServerSession>;
+  stopConfigServer(): void;
 }
 
 /**

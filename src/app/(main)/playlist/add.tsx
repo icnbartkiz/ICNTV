@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
-import { router } from 'expo-router';
+
 
 import { Button } from '@/components/Button';
+import { PhoneConfigPanel } from '@/components/PhoneConfigPanel';
 import { Screen } from '@/components/Screen';
 import { SegmentedTabs } from '@/components/SegmentedTabs';
+import { SharingPicker } from '@/components/SharingPicker';
 import { TextField } from '@/components/TextField';
 import { useActiveProfile } from '@/context/ProfileContext';
 import { primeM3UCache } from '@/services/catalog';
@@ -13,11 +15,21 @@ import { fetchAndParseM3U, type M3UParseResult } from '@/services/m3uParser';
 import { createXtreamClient, normalizeXtreamServerUrl } from '@/services/xtreamApi';
 import { addPlaylist } from '@/storage/playlistRepository';
 import { colors } from '@/theme';
-import type { XtreamAccountInfo } from '@/types/models';
+import type { PlaylistSharing, XtreamAccountInfo } from '@/types/models';
 import { describeAccount } from '@/utils/format';
 import { createId } from '@/utils/id';
+import {
+  describePrefill,
+  parsePlaylistLink,
+  type PlaylistPrefill,
+  toPrefill,
+} from '@/utils/playlistLink';
+import { goBack } from '@/utils/navigation';
 
 type Tab = 'xtream' | 'm3u';
+type EpgMode = 'api' | 'xmltv';
+type Notice = { tone: 'success' | 'warning'; text: string };
+type FormProps = { prefill?: PlaylistPrefill; sharing: PlaylistSharing };
 
 const errorMessage = (error: unknown) =>
   error instanceof NetworkError || error instanceof Error ? error.message : 'Erreur inconnue.';
@@ -25,31 +37,108 @@ const errorMessage = (error: unknown) =>
 const hostOf = (url: string) => url.replace(/^https?:\/\//i, '').split(/[/:?]/)[0];
 
 export default function AddPlaylistScreen() {
+  const profile = useActiveProfile();
   const [tab, setTab] = useState<Tab>('xtream');
+  const [sharing, setSharing] = useState<PlaylistSharing>('all');
+  // `id` change à chaque remplissage : remonte le formulaire avec les valeurs.
+  const [prefill, setPrefill] = useState<{ id: number; data: PlaylistPrefill } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [pasting, setPasting] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+
+  const apply = (data: PlaylistPrefill, source: string) => {
+    setPrefill((current) => ({ id: (current?.id ?? 0) + 1, data }));
+    setTab(data.tab);
+    setNotice({ tone: 'success', text: `${source} — ${describePrefill(data)}` });
+  };
+
+  const pasteFromClipboard = async () => {
+    setPasting(true);
+    setNotice(null);
+    try {
+      // Import paresseux : un ancien build sans le module natif ne plante pas.
+      const Clipboard = await import('expo-clipboard');
+      const text = await Clipboard.getStringAsync();
+      const parsed = parsePlaylistLink(text);
+      if (parsed) {
+        apply(toPrefill(parsed, tab), '📋 Lien collé');
+      } else {
+        setNotice({
+          tone: 'warning',
+          text: text.trim()
+            ? 'Aucun lien Xtream / M3U reconnu dans le presse-papiers.'
+            : 'Le presse-papiers est vide : copiez un lien, ou utilisez « Envoyer depuis mon téléphone ».',
+        });
+      }
+    } catch {
+      setNotice({ tone: 'warning', text: 'Presse-papiers inaccessible sur cet appareil.' });
+    } finally {
+      setPasting(false);
+    }
+  };
+
+  const formPrefill = prefill?.data.tab === tab ? prefill.data : undefined;
+  const formKey = `${tab}-${prefill?.id ?? 0}`;
+
   return (
     <Screen scroll>
+      <View style={styles.quickActions}>
+        <Button
+          label="📋 Coller un lien complet (Xtream / M3U)"
+          onPress={() => void pasteFromClipboard()}
+          loading={pasting}
+          hasTVPreferredFocus
+        />
+        <Button
+          label="📱 Envoyer depuis mon téléphone"
+          variant="secondary"
+          onPress={() => setPhoneOpen((open) => !open)}
+        />
+      </View>
+      {notice ? (
+        <Text style={[styles.notice, { color: colors[notice.tone] }]}>{notice.text}</Text>
+      ) : null}
+      {phoneOpen ? (
+        <View style={styles.phonePanel}>
+          <PhoneConfigPanel
+            onReceived={(data) => {
+              setPhoneOpen(false);
+              apply(data, '📱 Reçu du téléphone');
+            }}
+            onClose={() => setPhoneOpen(false)}
+          />
+        </View>
+      ) : null}
       <SegmentedTabs<Tab>
         value={tab}
         onChange={setTab}
-        hasTVPreferredFocus
         options={[
           { value: 'xtream', label: 'Xtream Codes API' },
           { value: 'm3u', label: 'Playlist M3U / M3U8' },
         ]}
       />
-      {tab === 'xtream' ? <XtreamForm /> : <M3UForm />}
+      {tab === 'xtream' ? (
+        <XtreamForm key={formKey} prefill={formPrefill} sharing={sharing} />
+      ) : (
+        <M3UForm key={formKey} prefill={formPrefill} sharing={sharing} />
+      )}
+      <View style={styles.sharing}>
+        <Text style={styles.label}>Profils</Text>
+        <SharingPicker value={sharing} onChange={setSharing} ownerProfileId={profile.id} />
+      </View>
     </Screen>
   );
 }
 
 // --- Xtream Codes -------------------------------------------------------------
 
-function XtreamForm() {
+function XtreamForm({ prefill, sharing }: FormProps) {
   const profile = useActiveProfile();
-  const [name, setName] = useState('');
-  const [server, setServer] = useState('');
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+  const [name, setName] = useState(prefill?.name ?? '');
+  const [server, setServer] = useState(prefill?.server ?? '');
+  const [username, setUsername] = useState(prefill?.username ?? '');
+  const [password, setPassword] = useState(prefill?.password ?? '');
+  const [epgMode, setEpgMode] = useState<EpgMode>(prefill?.useXmltv ? 'xmltv' : 'api');
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,6 +150,21 @@ function XtreamForm() {
   // Toute modification invalide le test précédent.
   const edit = (setter: (v: string) => void) => (value: string) => {
     setter(value);
+    setAccount(null);
+    setError(null);
+  };
+
+  // URL complète (get.php?username=…&password=…) saisie ou collée dans « Serveur ».
+  const changeServer = (value: string) => {
+    const parsed = /username=/i.test(value) ? parsePlaylistLink(value) : null;
+    if (parsed?.xtream) {
+      setServer(parsed.xtream.server);
+      setUsername(parsed.xtream.username);
+      setPassword(parsed.xtream.password);
+      if (parsed.useXmltv) setEpgMode('xmltv');
+    } else {
+      setServer(value);
+    }
     setAccount(null);
     setError(null);
   };
@@ -101,11 +205,13 @@ function XtreamForm() {
           name: name.trim() || hostOf(serverUrl),
           serverUrl,
           account,
+          useXmltv: epgMode === 'xmltv',
           createdAt: Date.now(),
         },
         { type: 'xtream', username: username.trim(), password },
+        sharing,
       );
-      router.back();
+      goBack();
     } catch (e) {
       setError(errorMessage(e));
       setSaving(false);
@@ -120,7 +226,7 @@ function XtreamForm() {
       <TextField
         label="URL du serveur"
         value={server}
-        onChangeText={edit(setServer)}
+        onChangeText={changeServer}
         placeholder="http://exemple.com:8080"
         autoCapitalize="none"
         keyboardType="url"
@@ -137,6 +243,15 @@ function XtreamForm() {
         onChangeText={edit(setPassword)}
         autoCapitalize="none"
         secureTextEntry
+      />
+      <Text style={styles.label}>Guide TV (XMLTV)</Text>
+      <SegmentedTabs<EpgMode>
+        value={epgMode}
+        onChange={setEpgMode}
+        options={[
+          { value: 'api', label: 'Par chaîne (léger)' },
+          { value: 'xmltv', label: 'xmltv.php (complet)' },
+        ]}
       />
 
       {error ? <Text style={styles.error}>⚠️ {error}</Text> : null}
@@ -168,6 +283,7 @@ function XtreamForm() {
           onPress={() => void testConnection()}
           loading={checking}
           disabled={!canTest}
+          hasTVPreferredFocus={!!prefill && !account}
         />
         {account ? (
           <Button
@@ -184,11 +300,11 @@ function XtreamForm() {
 
 // --- M3U ----------------------------------------------------------------------
 
-function M3UForm() {
+function M3UForm({ prefill, sharing }: FormProps) {
   const profile = useActiveProfile();
-  const [name, setName] = useState('');
-  const [url, setUrl] = useState('');
-  const [epgUrl, setEpgUrl] = useState('');
+  const [name, setName] = useState(prefill?.name ?? '');
+  const [url, setUrl] = useState(prefill?.m3uUrl ?? '');
+  const [epgUrl, setEpgUrl] = useState(prefill?.epgUrl ?? '');
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -246,9 +362,10 @@ function M3UForm() {
           createdAt: Date.now(),
         },
         { type: 'm3u', url: url.trim() },
+        sharing,
       );
       primeM3UCache(id, result); // évite un second téléchargement à l'ouverture
-      router.back();
+      goBack();
     } catch (e) {
       setError(errorMessage(e));
       setSaving(false);
@@ -317,6 +434,7 @@ function M3UForm() {
           variant={result ? 'secondary' : 'primary'}
           onPress={() => void load()}
           disabled={!url.trim() || loading}
+          hasTVPreferredFocus={!!prefill?.m3uUrl && !result}
         />
         {result ? (
           <Button
@@ -349,6 +467,32 @@ function StatusLine({
 }
 
 const styles = StyleSheet.create({
+  quickActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+    marginBottom: 12,
+  },
+  notice: {
+    fontSize: 15,
+    fontWeight: '600',
+    marginBottom: 12,
+    maxWidth: 640,
+  },
+  sharing: {
+    gap: 8,
+    maxWidth: 640,
+    marginTop: 8,
+  },
+  phonePanel: {
+    marginBottom: 16,
+    maxWidth: 760,
+  },
+  label: {
+    color: colors.textMuted,
+    fontSize: 14,
+    fontWeight: '600',
+  },
   form: {
     gap: 14,
     maxWidth: 640,

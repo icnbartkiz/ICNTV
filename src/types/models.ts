@@ -29,10 +29,20 @@ export interface XtreamAccountInfo {
   checkedAt: number;
 }
 
+/**
+ * Profils autorisés à voir une playlist : `'all'` = tous les profils (y compris
+ * ceux créés plus tard), sinon la liste explicite (le créateur toujours inclus).
+ */
+export type PlaylistSharing = 'all' | string[];
+
 interface PlaylistBase {
   id: string;
   name: string;
   createdAt: number;
+  /** Profil qui a ajouté la playlist (seul à pouvoir changer son partage). */
+  ownerProfileId?: string;
+  /** Absent sur les anciennes données : traité comme réservé au créateur. */
+  sharedWith?: PlaylistSharing;
 }
 
 /** Les identifiants (username / password) sont stockés dans SecureStore, jamais ici. */

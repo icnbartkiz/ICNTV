@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { FlatList, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import { FlatList, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 
 import { useCategoryLockMenu } from '@/components/CategoryLockMenu';
@@ -12,16 +12,62 @@ import { useDeviceType } from '@/hooks/useDeviceType';
 import { useParentalControl } from '@/hooks/useParentalControl';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
 import { getCategories, getCategoryItems } from '@/services/catalog';
-import { getMediaIndex } from '@/services/mediaIndex';
+import { getMediaIndex, type IndexedMedia } from '@/services/mediaIndex';
+import { resolveRating } from '@/services/ratings';
 import { listFavorites } from '@/storage/libraryRepository';
 import { getProgressMap, progressKey, progressRatio, type ProgressMap } from '@/storage/progressRepository';
 import { colors } from '@/theme';
 import type { CatalogItem, Category, Playlist } from '@/types/models';
-import { normalizeForMatch } from '@/utils/mediaTitle';
+import { cleanMediaTitle, normalizeForMatch } from '@/utils/mediaTitle';
 import { openMediaDetail } from '@/utils/navigation';
 
 const ALL_ID = '__all__';
 const GAP = 12;
+
+export type CatalogSort = 'default' | 'added' | 'rating' | 'year' | 'alpha';
+
+const SORT_OPTIONS: { value: CatalogSort; label: string }[] = [
+  { value: 'default', label: 'Par défaut' },
+  { value: 'added', label: '🆕 Derniers ajouts' },
+  { value: 'rating', label: '★ Meilleures notes' },
+  { value: 'year', label: '📅 Année' },
+  { value: 'alpha', label: 'A → Z' },
+];
+
+/** Dernier tri choisi (Films / Séries), conservé pendant la session. */
+const lastSort: Record<'vod' | 'series', CatalogSort> = { vod: 'default', series: 'default' };
+const rememberSort = (kind: 'vod' | 'series', sort: CatalogSort) => {
+  lastSort[kind] = sort;
+};
+
+interface ItemInfo {
+  rating?: number;
+  year?: number;
+  addedAt?: number;
+  alphaKey: string;
+  /** Position dans la playlist (ordre par défaut). */
+  position: number;
+}
+
+/** Plus grand d'abord ; valeurs absentes en fin de liste, puis ordre de la playlist. */
+const desc = (a: number | undefined, b: number | undefined) =>
+  a === undefined ? (b === undefined ? 0 : 1) : b === undefined ? -1 : b - a;
+
+function compareBy(sort: CatalogSort, a: ItemInfo, b: ItemInfo): number {
+  switch (sort) {
+    case 'added':
+      // Sans date d'ajout (M3U) : la fin de la playlist correspond aux ajouts récents.
+      return desc(a.addedAt, b.addedAt) || b.position - a.position;
+    case 'rating':
+      return desc(a.rating, b.rating) || a.position - b.position;
+    case 'year':
+      return desc(a.year, b.year) || a.position - b.position;
+    case 'alpha':
+      return a.alphaKey < b.alphaKey ? -1 : a.alphaKey > b.alphaKey ? 1 : a.position - b.position;
+    default:
+      return a.position - b.position;
+  }
+}
 
 interface PosterBrowserProps {
   playlist: Playlist;
@@ -49,6 +95,27 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
   const [gridWidth, setGridWidth] = useState(0);
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
   const [progress, setProgress] = useState<ProgressMap>({});
+  const [sort, setSortState] = useState<CatalogSort>(lastSort[kind]);
+  /** Note, année, date d'ajout de chaque titre (index de la playlist). */
+  const [indexById, setIndexById] = useState<Map<string, IndexedMedia> | null>(null);
+  /** Incrémenté au retour sur l'écran : notes TMDB découvertes entre-temps. */
+  const [ratingsTick, setRatingsTick] = useState(0);
+
+  const setSort = (next: CatalogSort) => {
+    rememberSort(kind, next);
+    setSortState(next);
+  };
+
+  useEffect(() => {
+    let active = true;
+    getMediaIndex(playlist)
+      .then((index) => new Map(index.entries.filter((e) => e.kind === kind).map((e) => [e.item.id, e])))
+      .catch(() => new Map<string, IndexedMedia>())
+      .then((map) => active && setIndexById(map));
+    return () => {
+      active = false;
+    };
+  }, [playlist, kind]);
 
   const allCategory: Category = useMemo(
     () => ({ id: ALL_ID, kind, name: kind === 'vod' ? '🔎 Tous les films' : '🔎 Toutes les séries' }),
@@ -63,6 +130,7 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
         if (!active) return;
         setFavoriteIds(new Set(favs.filter((f) => f.playlistId === playlist.id && f.kind === kind).map((f) => f.itemId)));
         setProgress(prog);
+        setRatingsTick((t) => t + 1);
       });
       return () => {
         active = false;
@@ -125,12 +193,30 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
 
   // Recherche instantanée : clés normalisées calculées une fois par liste.
   const searchKeys = useMemo(() => (items ?? []).map((i) => normalizeForMatch(i.name)), [items]);
+  const infos = useMemo(() => {
+    const map = new Map<string, ItemInfo>();
+    (items ?? []).forEach((item, position) => {
+      const indexed = indexById?.get(item.id);
+      map.set(item.id, {
+        rating: resolveRating(`${playlist.id}:${item.kind}:${item.id}`, indexed?.rating),
+        year: indexed?.year ?? cleanMediaTitle(item.name).year,
+        addedAt: indexed?.addedAt,
+        alphaKey: indexed?.titleKey ?? normalizeForMatch(cleanMediaTitle(item.name).title),
+        position,
+      });
+    });
+    return map;
+    // ratingsTick : relit le registre des notes TMDB au retour sur l'écran.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, indexById, playlist.id, ratingsTick]);
+
   const visibleItems = useMemo(() => {
     if (!items) return [];
     const query = normalizeForMatch(deferredSearch);
-    if (!query) return items;
-    return items.filter((_, i) => searchKeys[i].includes(query));
-  }, [items, searchKeys, deferredSearch]);
+    const filtered = query ? items.filter((_, i) => searchKeys[i].includes(query)) : items;
+    if (sort === 'default') return filtered;
+    return [...filtered].sort((a, b) => compareBy(sort, infos.get(a.id)!, infos.get(b.id)!));
+  }, [items, searchKeys, deferredSearch, sort, infos]);
 
   const columns = Math.max(isTV ? 4 : 3, Math.floor((gridWidth + GAP) / ((isTV ? 180 : 120) + GAP)));
   const itemWidth = gridWidth > 0 ? (gridWidth - GAP * (columns - 1)) / columns : 0;
@@ -192,6 +278,8 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
                 title={item.name}
                 imageUri={item.logo}
                 color={colors.surfaceAlt}
+                rating={infos.get(item.id)?.rating}
+                subtitle={sort === 'year' || sort === 'added' ? infos.get(item.id)?.year?.toString() : undefined}
                 badge={favoriteIds.has(item.id) ? '⭐' : undefined}
                 progress={kind === 'vod' ? progressRatio(p) : undefined}
                 onPress={() => openMediaDetail(playlist, item, selected?.id === ALL_ID ? undefined : selected?.name)}
@@ -256,6 +344,27 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
         </View>
         {!isTV ? <Text style={styles.hint}>Appui long sur une catégorie : options du code PIN</Text> : null}
         {searchField}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.sortList}
+          contentContainerStyle={styles.sortBar}
+        >
+          <Text style={styles.sortLabel}>Trier :</Text>
+          {SORT_OPTIONS.map((o) => (
+            <Focusable
+              key={o.value}
+              onPress={() => setSort(o.value)}
+              focusScale={1.05}
+              accessibilityRole="button"
+              accessibilityState={{ selected: sort === o.value }}
+              accessibilityLabel={`Trier : ${o.label}`}
+              style={[styles.sortChip, sort === o.value && styles.categoryActive]}
+            >
+              <Text style={styles.categoryText}>{o.label}</Text>
+            </Focusable>
+          ))}
+        </ScrollView>
         <View style={styles.fill} onLayout={onGridLayout}>
           {grid}
         </View>
@@ -336,6 +445,26 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 14,
     fontWeight: '600',
+  },
+  sortList: {
+    flexGrow: 0,
+  },
+  sortBar: {
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 4,
+    paddingHorizontal: 2,
+  },
+  sortLabel: {
+    color: colors.textMuted,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  sortChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: colors.surface,
   },
   gridContent: {
     paddingVertical: 8,

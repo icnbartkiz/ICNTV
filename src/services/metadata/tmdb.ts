@@ -50,6 +50,8 @@ export interface TmdbVideo {
 
 interface TmdbCommon {
   id: number;
+  /** Langue originale (ISO 639-1 : « en », « fr », « ja »…). */
+  original_language?: string;
   overview: string;
   poster_path: string | null;
   backdrop_path: string | null;
@@ -278,6 +280,67 @@ export function pickTrailer(videos: TmdbVideo[] | undefined): string | undefined
     (v.iso_639_1 === 'fr' ? 2 : 0) +
     (v.official ? 1 : 0);
   return youtube.sort((a, b) => score(b) - score(a))[0]?.key;
+}
+
+// --- Bandes-annonces dans la langue préférée -----------------------------------
+
+export type TrailerLanguagePref = 'fr' | 'en' | 'original';
+
+export interface TrailerPick {
+  youtubeId: string;
+  /** Langue de la vidéo (ISO 639-1). */
+  language: string;
+  /** Langue originale de l'œuvre (pour distinguer VO / doublage). */
+  originalLanguage?: string;
+  /** Trouvée dans la langue demandée (sinon : repli anglais). */
+  preferred: boolean;
+}
+
+const LOCALES: Record<string, string> = { fr: 'fr-FR', en: 'en-US' };
+
+/** Meilleure vidéo YouTube : bande-annonce officielle, puis bande-annonce, puis teaser. */
+function bestVideo(videos: TmdbVideo[], language: string): TmdbVideo | undefined {
+  const score = (v: TmdbVideo) => (v.type === 'Trailer' ? 4 : v.type === 'Teaser' ? 1 : -10) + (v.official ? 2 : 0);
+  return videos
+    .filter((v) => v.site === 'YouTube' && (!v.iso_639_1 || v.iso_639_1 === language) && score(v) > 0)
+    .sort((a, b) => score(b) - score(a))[0];
+}
+
+async function videosIn(kind: 'movie' | 'tv', id: number, language: string): Promise<TmdbVideo[]> {
+  const { results } = await request<{ results: TmdbVideo[] }>(`/${kind}/${id}/videos`, {
+    language: LOCALES[language] ?? language,
+  });
+  return results ?? [];
+}
+
+/**
+ * `/movie/{id}/videos` ou `/tv/{id}/videos` interrogé d'abord dans la langue
+ * choisie (fr-FR par défaut), en privilégiant les bandes-annonces officielles
+ * YouTube ; l'anglais (en-US) n'est utilisé qu'en repli.
+ */
+export async function getTmdbTrailer(
+  kind: 'movie' | 'tv',
+  id: number,
+  pref: TrailerLanguagePref,
+): Promise<TrailerPick | null> {
+  const details = await (kind === 'movie' ? getTmdbMovie(id) : getTmdbTv(id)).catch(() => null);
+  const originalLanguage = details?.original_language || undefined;
+  const wanted = pref === 'original' ? (originalLanguage ?? 'en') : pref;
+
+  const first = bestVideo(await videosIn(kind, id, wanted), wanted);
+  if (first) return { youtubeId: first.key, language: wanted, originalLanguage, preferred: true };
+  if (wanted !== 'en') {
+    const fallback = bestVideo(await videosIn(kind, id, 'en'), 'en');
+    if (fallback) return { youtubeId: fallback.key, language: 'en', originalLanguage, preferred: false };
+  }
+  return null;
+}
+
+/** « FR » pour le français, « VO » pour la langue originale, sinon le code (« EN »). */
+export function trailerLanguageTag(pick: Pick<TrailerPick, 'language' | 'originalLanguage'>): string {
+  if (pick.language === 'fr') return 'FR';
+  if (pick.language === pick.originalLanguage) return 'VO';
+  return pick.language.toUpperCase();
 }
 
 // --- Découverte (accueil « À la une », recommandations) ------------------------

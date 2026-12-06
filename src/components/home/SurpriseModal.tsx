@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Animated, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -6,8 +6,10 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Button } from '@/components/Button';
 import { Focusable } from '@/components/Focusable';
 import { TrailerModal } from '@/components/media/TrailerModal';
+import { useTrailer } from '@/hooks/useTrailer';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import {
+  countSurpriseMatches,
   MOOD_LABELS,
   pickSuggestion,
   randomTitles,
@@ -39,10 +41,13 @@ const FORMAT_OPTIONS: { value: SurpriseFilters['format']; label: string }[] = [
   { value: 'any', label: 'Les deux' },
 ];
 
-const MOOD_OPTIONS: { value: SurpriseFilters['mood']; label: string }[] = [
-  ...(Object.keys(MOOD_LABELS) as Mood[]).map((m) => ({ value: m, label: MOOD_LABELS[m] })),
-  { value: 'any', label: 'Peu importe' },
-];
+const MOODS = Object.keys(MOOD_LABELS) as Mood[];
+
+const FORMAT_SUMMARY: Record<SurpriseFilters['format'], string> = {
+  vod: 'Films',
+  series: 'Séries',
+  any: 'Films et séries',
+};
 
 const DURATION_OPTIONS: { value: SurpriseFilters['duration']; label: string }[] = [
   { value: 'short', label: 'Moins de 1h45 (soirée rapide)' },
@@ -50,7 +55,7 @@ const DURATION_OPTIONS: { value: SurpriseFilters['duration']; label: string }[] 
   { value: 'any', label: 'Peu importe' },
 ];
 
-const DEFAULT_FILTERS: SurpriseFilters = { format: 'vod', mood: 'any', duration: 'any' };
+const DEFAULT_FILTERS: SurpriseFilters = { format: 'vod', moods: [], moodMatch: 'all', duration: 'any' };
 const SHUFFLE_TICK_MS = 85;
 /** Durée minimale du « tirage au sort », même si la réponse est instantanée. */
 const MIN_DRAW_MS = 900;
@@ -113,6 +118,25 @@ export function SurpriseModal({
   };
 
   const item = suggestion?.item;
+  const trailerInfo = useTrailer(item);
+
+  // Compteur en temps réel (format + genres ; la durée se vérifie au tirage).
+  const matchCount = useMemo(
+    () => (catalog ? countSurpriseMatches(catalog, filters, progress, trending) : null),
+    [catalog, filters, progress, trending],
+  );
+
+  const toggleMood = (mood: Mood) =>
+    setFilters((f) => ({
+      ...f,
+      moods: f.moods.includes(mood) ? f.moods.filter((m) => m !== mood) : [...f.moods, mood],
+    }));
+  const resetMoods = () => setFilters((f) => ({ ...f, moods: [], moodMatch: 'all' }));
+  const setMoodMatch = (moodMatch: SurpriseFilters['moodMatch']) => setFilters((f) => ({ ...f, moodMatch }));
+
+  const moodNames = filters.moods.map((m) => MOOD_LABELS[m]);
+  const moodSummary =
+    moodNames.length === 0 ? 'Tous les genres' : moodNames.join(filters.moodMatch === 'all' ? ' + ' : ' ou ');
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={close} supportedOrientations={['portrait', 'landscape']}>
@@ -128,12 +152,63 @@ export function SurpriseModal({
                 onChange={(format) => setFilters((f) => ({ ...f, format }))}
                 preferredFocus
               />
-              <FilterGroup
-                title="2. Ambiance / Genre"
-                options={MOOD_OPTIONS}
-                value={filters.mood}
-                onChange={(mood) => setFilters((f) => ({ ...f, mood }))}
-              />
+              <View style={styles.group}>
+                <Text style={styles.groupTitle}>
+                  2. Genres{' '}
+                  <Text style={styles.groupHint}>
+                    (plusieurs choix possibles : le titre doit les avoir tous)
+                  </Text>
+                </Text>
+                <View style={styles.chips}>
+                  <Chip label="Tous" selected={filters.moods.length === 0} onPress={resetMoods} />
+                  {MOODS.map((m) => (
+                    <Chip
+                      key={m}
+                      label={MOOD_LABELS[m]}
+                      selected={filters.moods.includes(m)}
+                      onPress={() => toggleMood(m)}
+                    />
+                  ))}
+                </View>
+                <Text style={[styles.summary, matchCount === 0 && styles.summaryEmpty]} accessibilityLiveRegion="polite">
+                  Critères : {FORMAT_SUMMARY[filters.format]} · {moodSummary}
+                  {filters.moods.length > 1 && filters.moodMatch === 'any' ? ' (l’un ou l’autre)' : ''} •{' '}
+                  {matchCount === null
+                    ? 'chargement…'
+                    : `${matchCount.toLocaleString('fr-FR')} titre${matchCount > 1 ? 's' : ''} correspond${matchCount > 1 ? 'ent' : ''}`}
+                </Text>
+                {matchCount === 0 ? (
+                  <View style={styles.emptyBox}>
+                    <Text style={styles.emptyText}>
+                      {filters.moods.length > 1 && filters.moodMatch === 'all'
+                        ? `Aucun titre ne combine exactement ${moodNames.join(' + ')}.`
+                        : filters.moods.length > 0
+                          ? `Aucun titre trouvé pour ${moodSummary} dans ce format.`
+                          : 'Aucun titre disponible dans ce format.'}
+                    </Text>
+                    <View style={styles.actions}>
+                      {filters.moods.length > 1 && filters.moodMatch === 'all' ? (
+                        <Button
+                          label="Élargir la recherche (l’un ou l’autre)"
+                          variant="secondary"
+                          onPress={() => setMoodMatch('any')}
+                        />
+                      ) : null}
+                      {filters.moods.length > 0 ? (
+                        <Button label="Réinitialiser les genres" variant="secondary" onPress={resetMoods} />
+                      ) : null}
+                    </View>
+                  </View>
+                ) : filters.moods.length > 1 && filters.moodMatch === 'any' ? (
+                  <View style={styles.actions}>
+                    <Button
+                      label="Revenir à l’intersection stricte (ET)"
+                      variant="ghost"
+                      onPress={() => setMoodMatch('all')}
+                    />
+                  </View>
+                ) : null}
+              </View>
               <FilterGroup
                 title="3. Durée max"
                 options={DURATION_OPTIONS}
@@ -141,7 +216,11 @@ export function SurpriseModal({
                 onChange={(duration) => setFilters((f) => ({ ...f, duration }))}
               />
               <View style={styles.actions}>
-                <Button label="🎲 Trouver un film" onPress={() => void draw(filters)} disabled={!catalog} />
+                <Button
+                  label={filters.format === 'series' ? '🎲 Trouver une série' : filters.format === 'vod' ? '🎲 Trouver un film' : '🎲 Trouver un titre'}
+                  onPress={() => void draw(filters)}
+                  disabled={!catalog || matchCount === 0}
+                />
                 <Button label="Fermer" variant="ghost" onPress={close} />
               </View>
             </ScrollView>
@@ -161,8 +240,11 @@ export function SurpriseModal({
             <View style={[styles.body, styles.center]}>
               <Text style={styles.heading}>Aucun titre ne correspond</Text>
               <Text style={styles.muted}>
-                Élargissez les filtres (« Peu importe ») : les titres déjà vus, déjà proposés ou issus de
-                catégories verrouillées sont écartés.
+                {filters.moods.length > 1 && filters.moodMatch === 'all'
+                  ? `Aucun titre restant ne combine exactement ${moodNames.join(' + ')} avec cette durée. `
+                  : ''}
+                Élargissez les filtres : les titres déjà vus, déjà proposés ou issus de catégories
+                verrouillées sont écartés.
               </Text>
               <View style={styles.actions}>
                 <Button label="Modifier les filtres" onPress={() => setStep('filters')} hasTVPreferredFocus />
@@ -239,11 +321,11 @@ export function SurpriseModal({
                   />
                   <Button label="🔄 Une autre proposition" variant="secondary" onPress={() => void draw(filters)} />
                   <Button label="Voir la fiche" variant="secondary" onPress={() => onOpenDetail(item)} />
-                  {item.trailerYoutubeId ? (
+                  {trailerInfo.youtubeId ? (
                     <Button
-                      label="🎬 Bande-annonce"
+                      label={trailerInfo.label}
                       variant="secondary"
-                      onPress={() => setTrailer(item.trailerYoutubeId ?? null)}
+                      onPress={() => setTrailer(trailerInfo.youtubeId ?? null)}
                     />
                   ) : null}
                   <Button label="Filtres" variant="ghost" onPress={() => setStep('filters')} />
@@ -253,8 +335,31 @@ export function SurpriseModal({
           ) : null}
         </View>
       </View>
-      <TrailerModal youtubeId={trailer} title={item?.title} onClose={() => setTrailer(null)} />
+      <TrailerModal
+        youtubeId={trailer}
+        title={item && trailerInfo.tag ? `${item.title} · ${trailerInfo.tag}` : item?.title}
+        onClose={() => setTrailer(null)}
+      />
     </Modal>
+  );
+}
+
+/** Puce de genre à bascule (coche ✓ + bordure accentuée quand active). */
+function Chip({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
+  return (
+    <Focusable
+      onPress={onPress}
+      focusScale={1.06}
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked: selected }}
+      accessibilityLabel={label}
+      style={[styles.chip, selected && styles.chipSelected]}
+    >
+      <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+        {selected ? '✓ ' : ''}
+        {label}
+      </Text>
+    </Focusable>
   );
 }
 
@@ -365,6 +470,33 @@ const styles = StyleSheet.create({
   },
   chipSelected: {
     backgroundColor: '#3A7BD5',
+    borderColor: '#00D2FF',
+  },
+  groupHint: {
+    color: colors.textMuted,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  summary: {
+    color: '#00D2FF',
+    fontSize: 14,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  summaryEmpty: {
+    color: colors.warning,
+  },
+  emptyBox: {
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.warning,
+    backgroundColor: 'rgba(245,158,11,0.1)',
+  },
+  emptyText: {
+    color: colors.text,
+    fontSize: 14,
   },
   chipText: {
     color: colors.textMuted,

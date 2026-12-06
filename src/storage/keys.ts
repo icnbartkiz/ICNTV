@@ -4,7 +4,10 @@ const NS = 'iptv';
 export const storageKeys = {
   profiles: `${NS}:profiles`,
   lastProfileId: `${NS}:lastProfileId`,
-  playlists: (profileId: string) => `${NS}:p:${profileId}:playlists`,
+  /** Toutes les playlists de l'appareil, avec leurs règles de partage. */
+  allPlaylists: `${NS}:playlists`,
+  /** Ancien stockage par profil (avant le partage) : migré puis ignoré. */
+  legacyPlaylists: (profileId: string) => `${NS}:p:${profileId}:playlists`,
   favorites: (profileId: string) => `${NS}:p:${profileId}:favorites`,
   history: (profileId: string) => `${NS}:p:${profileId}:history`,
   categoryLocks: (profileId: string, playlistId: string) =>

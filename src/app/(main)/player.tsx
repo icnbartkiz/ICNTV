@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import { useEventListener } from 'expo';
 
 import { Button } from '@/components/Button';
@@ -27,6 +27,7 @@ import {
 import { colors } from '@/theme';
 import type { CatalogItem } from '@/types/models';
 import type { PlayerParams } from '@/utils/navigation';
+import { goBack } from '@/utils/navigation';
 
 type Params = { [K in keyof PlayerParams]: string };
 
@@ -198,7 +199,7 @@ export default function PlayerScreen() {
     <View style={styles.root}>
       <Stack.Screen options={{ headerShown: false, animation: 'fade' }} />
       {failure ? (
-        <ErrorView message={failure} onRetry={() => router.back()} />
+        <ErrorView message={failure} onRetry={() => goBack()} />
       ) : !current ? (
         <LoadingView label="Préparation de la lecture…" />
       ) : external ? (
@@ -212,7 +213,7 @@ export default function PlayerScreen() {
           <View style={styles.externalActions}>
             <Button label="↗ Ouvrir dans le lecteur externe" onPress={() => void launchExternal()} hasTVPreferredFocus />
             <Button label="▶ Lire dans ICNTV" variant="secondary" onPress={() => setForceInternal(true)} />
-            <Button label="Retour" variant="ghost" onPress={() => router.back()} />
+            <Button label="Retour" variant="ghost" onPress={() => goBack()} />
           </View>
         </View>
       ) : (
@@ -222,7 +223,7 @@ export default function PlayerScreen() {
           programme={isLive ? findCurrent(epg.programmes, now) : undefined}
           isLive={isLive}
           fullscreen
-          onExitFullscreen={() => router.back()}
+          onExitFullscreen={() => goBack()}
           onZap={isLive ? zap : undefined}
           onRetry={reload}
           onOpenExternal={canUseExternalPlayer ? () => void launchExternal() : undefined}

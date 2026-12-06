@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import { Image } from 'expo-image';
 
 import { Focusable } from '@/components/Focusable';
@@ -27,7 +27,7 @@ import { colors } from '@/theme';
 import type { Category, Playlist } from '@/types/models';
 import { formatDate } from '@/utils/format';
 import { parseYear } from '@/utils/mediaTitle';
-import { openMediaDetail } from '@/utils/navigation';
+import { goBack, openMediaDetail } from '@/utils/navigation';
 
 type Params = { playlistId: string; name: string; tmdbId?: string; photo?: string };
 type SortMode = 'popularity' | 'date';
@@ -163,7 +163,7 @@ export default function ActorDetailScreen() {
     if (data) openMediaDetail(data.playlist, m.item, category?.name);
   };
 
-  if (error) return <ErrorView message={error} onRetry={() => router.back()} />;
+  if (error) return <ErrorView message={error} onRetry={() => goBack()} />;
   if (!data || !parental.ready) {
     return (
       <View style={styles.root}>
@@ -249,6 +249,7 @@ export default function ActorDetailScreen() {
                 title={m.item.name}
                 subtitle={m.kind === 'vod' ? 'Film' : 'Série'}
                 imageUri={m.item.logo}
+                rating={m.rating}
                 color={colors.surfaceAlt}
                 hasTVPreferredFocus={index === 0}
                 onPress={() => open(m)}
@@ -293,6 +294,7 @@ export default function ActorDetailScreen() {
                   imageUri={tmdbImage(c.poster_path, 'w342')}
                   color={colors.surface}
                   badge={playable ? 'Disponible' : undefined}
+                  rating={c.vote_average}
                   onPress={playable ? () => open(playable) : undefined}
                   style={{ width: posterW, height: posterW * 1.5, opacity: playable ? 1 : 0.75 }}
                 />

@@ -40,6 +40,8 @@ export interface MediaIndex {
 }
 
 const indexes = new Map<string, Promise<MediaIndex>>();
+/** Toutes les chaînes d'une playlist (recherche globale). */
+const liveIndexes = new Map<string, Promise<CatalogItem[]>>();
 /** Casting mémorisé depuis les fiches ouvertes : clé `${playlistId}:${itemId}`. */
 const localCast = new Map<string, string[]>();
 
@@ -49,6 +51,34 @@ export function registerLocalCast(playlistId: string, itemId: string, names: str
 
 export function clearMediaIndex(playlistId: string) {
   indexes.delete(playlistId);
+  liveIndexes.delete(playlistId);
+}
+
+/** Toutes les chaînes TV de la playlist, en un seul appel (mis en cache pour la session). */
+export function getLiveIndex(playlist: Playlist): Promise<CatalogItem[]> {
+  let pending = liveIndexes.get(playlist.id);
+  if (!pending) {
+    pending = (async (): Promise<CatalogItem[]> => {
+      if (playlist.type === 'm3u') {
+        const { entries } = await loadM3U(playlist);
+        return entries
+          .filter((e) => e.kind === 'live')
+          .map((e) => ({ id: e.id, name: e.name, kind: 'live', categoryId: e.group, logo: e.logo, epgId: e.tvgId }));
+      }
+      const client = await getXtreamClient(playlist);
+      return (await client.getLiveStreams()).map((s) => ({
+        id: String(s.stream_id),
+        name: xtreamStreamName(s, s.stream_id),
+        kind: 'live',
+        categoryId: String(s.category_id ?? ''),
+        logo: s.stream_icon || undefined,
+        epgId: s.epg_channel_id || undefined,
+      }));
+    })();
+    liveIndexes.set(playlist.id, pending);
+    pending.catch(() => liveIndexes.delete(playlist.id));
+  }
+  return pending;
 }
 
 function buildIndex(entries: IndexedMedia[]): MediaIndex {
