@@ -1,0 +1,208 @@
+/**
+ * Filtres de recherche produits par l'IA (Gemini) ou par le parseur local, puis
+ * appliqués au catalogue autorisé du profil. Vocabulaire de genres fermé, pour
+ * que l'IA et le parseur hors-ligne parlent la même langue.
+ */
+
+export type AiContentType = 'all' | 'movie' | 'series' | 'live';
+
+export const AI_GENRES = [
+  'action',
+  'adventure',
+  'animation',
+  'comedy',
+  'crime',
+  'documentary',
+  'drama',
+  'family',
+  'fantasy',
+  'history',
+  'horror',
+  'kids',
+  'music',
+  'mystery',
+  'news',
+  'romance',
+  'scifi',
+  'sport',
+  'thriller',
+  'war',
+  'western',
+] as const;
+
+export type AiGenre = (typeof AI_GENRES)[number];
+
+export const AI_GENRE_LABELS: Record<AiGenre, string> = {
+  action: 'Action',
+  adventure: 'Aventure',
+  animation: 'Animation',
+  comedy: 'Comédie',
+  crime: 'Policier',
+  documentary: 'Documentaire',
+  drama: 'Drame',
+  family: 'Famille',
+  fantasy: 'Fantastique',
+  history: 'Histoire',
+  horror: 'Horreur',
+  kids: 'Jeunesse',
+  music: 'Musique',
+  mystery: 'Mystère',
+  news: 'Infos',
+  romance: 'Romance',
+  scifi: 'Science-fiction',
+  sport: 'Sport',
+  thriller: 'Thriller',
+  war: 'Guerre',
+  western: 'Western',
+};
+
+/**
+ * Motifs reconnus dans les genres TMDB / playlist, les noms de catégories, les
+ * noms de chaînes et les programmes EPG (FR + EN, texte sans accents).
+ */
+export const AI_GENRE_PATTERNS: Record<AiGenre, RegExp> = {
+  action: /\baction|arts? martiaux|martial|super ?hero|marvel/i,
+  adventure: /aventure|adventure/i,
+  animation: /animation|anime\b|dessins? animes?|cartoon|pixar|dreamworks/i,
+  comedy: /comed|comedy|humou?r|sitcom|parodie|comique/i,
+  crime: /policier|crime|polar|gangster|mafia|criminel|enquete|detective/i,
+  documentary: /document|\bdocu|reportage|nature|discovery|national geographic|nat ?geo|planete|ushuaia|histoire tv/i,
+  drama: /drame|drama|melodrame|biopic|biograph/i,
+  family: /famil|disney|pixar|tous publics?/i,
+  fantasy: /fantastique|fantasy|magie|heroic|surnaturel|supernatural/i,
+  history: /histoire|history|historique|historical|biopic/i,
+  horror: /horr|epouvante|slasher|zombie|terreur|gore|frisson/i,
+  kids: /\bkids?\b|enfant|jeunesse|junior|gulli|tiji|canal j|piwi|boomerang|nickelodeon|cartoon|disney|baby|toon/i,
+  music: /musi[cq]|concert|clip|\bmtv\b|mcm|trace|nrj|mezzo|\bhits?\b|radio/i,
+  mystery: /myst[e]?re|mystery|suspense/i,
+  news: /\binfos?\b|information|actualites?|\bnews\b|journal|\bjt\b|bfm|cnews|lci|franceinfo|euronews|france 24|cnn|bbc news|al jazeera|sky news|i24/i,
+  romance: /romance|romanti|amour|love/i,
+  scifi: /science ?fiction|sci ?fi|\bsf\b|futur|espace|space|cyberpunk/i,
+  sport: /sport|foot|soccer|ligue 1|ligue des champions|champions league|premier league|liga\b|serie a|bundesliga|rugby|tennis|basket|nba|\bf1\b|formule 1|moto ?gp|cyclisme|golf|boxe|ufc|mma|handball|bein|rmc sport|eurosport|canal\+? sport|dazn|match/i,
+  thriller: /thriller|suspense/i,
+  war: /guerre|\bwar\b|militaire|military/i,
+  western: /western|cowboy/i,
+};
+
+/** Genres « TV en direct » : orientent une recherche vers les chaînes. */
+export const LIVE_GENRES: ReadonlySet<AiGenre> = new Set(['sport', 'news', 'kids', 'music', 'documentary']);
+
+export interface AiFilters {
+  contentType: AiContentType;
+  includeGenres: AiGenre[];
+  excludeGenres: AiGenre[];
+  actorName: string | null;
+  yearMin: number | null;
+  yearMax: number | null;
+  /** Note minimale sur 10. */
+  minRating: number | null;
+  maxDurationMinutes: number | null;
+  /** Mots recherchés dans le programme en cours des chaînes. */
+  epgKeywords: string[];
+  /** Mots recherchés dans les titres / noms de chaînes. */
+  titleKeywords: string[];
+  /** Phrase courte (FR) expliquant ce qui a été compris. */
+  explanation: string;
+}
+
+export const EMPTY_AI_FILTERS: AiFilters = {
+  contentType: 'all',
+  includeGenres: [],
+  excludeGenres: [],
+  actorName: null,
+  yearMin: null,
+  yearMax: null,
+  minRating: null,
+  maxDurationMinutes: null,
+  epgKeywords: [],
+  titleKeywords: [],
+  explanation: '',
+};
+
+const CONTENT_TYPES: readonly AiContentType[] = ['all', 'movie', 'series', 'live'];
+const isGenre = (v: unknown): v is AiGenre => typeof v === 'string' && (AI_GENRES as readonly string[]).includes(v);
+
+function toNumber(v: unknown, min: number, max: number): number | null {
+  const n = typeof v === 'string' ? Number(v.replace(',', '.')) : v;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return null;
+  return Math.min(max, Math.max(min, n));
+}
+
+function toStrings(v: unknown, max = 8): string[] {
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.filter((s): s is string => typeof s === 'string').map((s) => s.trim()).filter((s) => s.length > 1 && s.length < 60))].slice(0, max);
+}
+
+/** Valide et normalise une réponse JSON (IA) : tout champ invalide est ignoré. */
+export function sanitizeAiFilters(raw: unknown): AiFilters {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const genres = (v: unknown) => [...new Set(Array.isArray(v) ? v.map((g) => String(g).toLowerCase()).filter(isGenre) : [])];
+  const contentType = CONTENT_TYPES.includes(o.contentType as AiContentType) ? (o.contentType as AiContentType) : 'all';
+  const exclude = genres(o.excludeGenres);
+  const year = new Date().getFullYear() + 1;
+  let yearMin = toNumber(o.yearMin, 1900, year);
+  let yearMax = toNumber(o.yearMax, 1900, year);
+  if (yearMin && yearMax && yearMin > yearMax) [yearMin, yearMax] = [yearMax, yearMin];
+  const actor = typeof o.actorName === 'string' ? o.actorName.trim() : '';
+  return {
+    contentType,
+    includeGenres: genres(o.includeGenres).filter((g) => !exclude.includes(g)),
+    excludeGenres: exclude,
+    actorName: actor.length > 1 && actor.length < 60 ? actor : null,
+    yearMin: yearMin && Math.round(yearMin),
+    yearMax: yearMax && Math.round(yearMax),
+    minRating: toNumber(o.minRating, 1, 10),
+    maxDurationMinutes: toNumber(o.maxDurationMinutes, 10, 600),
+    epgKeywords: toStrings(o.epgKeywords),
+    titleKeywords: toStrings(o.titleKeywords),
+    explanation: typeof o.explanation === 'string' ? o.explanation.trim().slice(0, 300) : '',
+  };
+}
+
+/** Aucun critère exploitable ? */
+export function isEmptyFilters(f: AiFilters): boolean {
+  return (
+    f.contentType === 'all' &&
+    f.includeGenres.length === 0 &&
+    f.excludeGenres.length === 0 &&
+    !f.actorName &&
+    !f.yearMin &&
+    !f.yearMax &&
+    !f.minRating &&
+    !f.maxDurationMinutes &&
+    f.epgKeywords.length === 0 &&
+    f.titleKeywords.length === 0
+  );
+}
+
+const TYPE_LABELS: Record<AiContentType, string> = {
+  all: 'Tout',
+  movie: 'Films',
+  series: 'Séries',
+  live: 'TV en direct',
+};
+
+export const contentTypeLabel = (t: AiContentType) => TYPE_LABELS[t];
+
+export function formatMinutes(min: number): string {
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h > 0 ? `${h} h${m ? ` ${String(m).padStart(2, '0')}` : ''}` : `${m} min`;
+}
+
+/** Résumé lisible (repli quand l'IA ne fournit pas d'explication). */
+export function describeFilters(f: AiFilters): string {
+  const parts: string[] = [];
+  parts.push(f.contentType === 'all' ? 'Films, séries et chaînes' : TYPE_LABELS[f.contentType]);
+  if (f.includeGenres.length) parts.push(f.includeGenres.map((g) => AI_GENRE_LABELS[g].toLowerCase()).join(' / '));
+  if (f.excludeGenres.length) parts.push(`sans ${f.excludeGenres.map((g) => AI_GENRE_LABELS[g].toLowerCase()).join(' ni ')}`);
+  if (f.actorName) parts.push(`avec ${f.actorName}`);
+  if (f.yearMin && f.yearMax) parts.push(f.yearMin === f.yearMax ? `de ${f.yearMin}` : `de ${f.yearMin} à ${f.yearMax}`);
+  else if (f.yearMin) parts.push(`depuis ${f.yearMin}`);
+  else if (f.yearMax) parts.push(`jusqu'à ${f.yearMax}`);
+  if (f.minRating) parts.push(`note ≥ ${f.minRating}/10`);
+  if (f.maxDurationMinutes) parts.push(`moins de ${formatMinutes(f.maxDurationMinutes)}`);
+  if (f.epgKeywords.length) parts.push(`programme : ${f.epgKeywords.join(', ')}`);
+  if (f.titleKeywords.length) parts.push(`titre : ${f.titleKeywords.join(', ')}`);
+  return parts.join(' · ');
+}

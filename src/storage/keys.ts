@@ -24,4 +24,6 @@ export const secureKeys = {
   playlistSecret: (playlistId: string) => `playlist_secret.${playlistId}`,
   /** Clé API TMDB, partagée par tous les profils de l'appareil. */
   tmdbApiKey: 'tmdb_api_key',
+  /** Clé Google AI Studio (Gemini) personnalisée, partagée par tous les profils. */
+  aiApiKey: 'ai_api_key',
 };

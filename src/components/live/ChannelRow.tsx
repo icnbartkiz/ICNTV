@@ -20,6 +20,10 @@ interface ChannelRowProps {
   onPress: (item: CatalogItem) => void;
   onLongPress?: (item: CatalogItem) => void;
   onFocus?: (item: CatalogItem) => void;
+  /** Remplace la ligne EPG (ex. « En ce moment : … » pour un résultat de recherche). */
+  badge?: string;
+  /** Sous-titre affiché après le nom (catégorie d'un résultat de recherche). */
+  subtitle?: string;
 }
 
 /** Ligne de chaîne : logo, numéro, nom, programme en cours avec progression. */
@@ -33,6 +37,8 @@ export const ChannelRow = memo(function ChannelRow({
   onPress,
   onLongPress,
   onFocus,
+  badge,
+  subtitle,
 }: ChannelRowProps) {
   const epg = useNowNext(playlist, item);
   // Filet de sécurité : jamais de ligne sans nom (favoris enregistrés avant correctif…).
@@ -59,8 +65,15 @@ export const ChannelRow = memo(function ChannelRow({
         <Text style={styles.name} numberOfLines={1} ellipsizeMode="tail">
           {favorite ? '⭐ ' : ''}
           {name}
+          {subtitle ? <Text style={styles.subtitle}>{`  ·  ${subtitle}`}</Text> : null}
         </Text>
-        <EpgNowLine programmes={epg.programmes} loading={epg.loading} />
+        {badge ? (
+          <Text style={styles.badge} numberOfLines={1}>
+            {badge}
+          </Text>
+        ) : (
+          <EpgNowLine programmes={epg.programmes} loading={epg.loading} />
+        )}
       </View>
     </Focusable>
   );
@@ -111,6 +124,23 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     justifyContent: 'center',
     gap: 4,
+  },
+  subtitle: {
+    color: colors.textMuted,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  badge: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    color: colors.focus,
+    backgroundColor: 'rgba(255,213,79,0.14)',
+    fontSize: 12,
+    fontWeight: '700',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+    overflow: 'hidden',
   },
   name: {
     color: colors.text,

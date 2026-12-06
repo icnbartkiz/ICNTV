@@ -86,6 +86,9 @@ export function clearEpgCache(playlistId: string) {
   for (const key of xtreamCache.keys()) {
     if (key.startsWith(`${playlistId}:`)) xtreamCache.delete(key);
   }
+  for (const key of xtreamResolved.keys()) {
+    if (key.startsWith(`${playlistId}:`)) xtreamResolved.delete(key);
+  }
 }
 
 function lookupGuide(guide: XmltvGuide, item: CatalogItem): EpgProgramme[] {
@@ -100,6 +103,8 @@ function lookupGuide(guide: XmltvGuide, item: CatalogItem): EpgProgramme[] {
 // --- API Xtream par chaîne ----------------------------------------------------
 
 const xtreamCache = new Map<string, { at: number; promise: Promise<EpgProgramme[]> }>();
+/** Réponses Xtream déjà reçues (lecture synchrone pour la recherche). */
+const xtreamResolved = new Map<string, { at: number; list: EpgProgramme[] }>();
 let running = 0;
 const queue: (() => void)[] = [];
 
@@ -122,6 +127,7 @@ function cachedXtream(key: string, load: () => Promise<EpgProgramme[]>) {
   if (hit && Date.now() - hit.at < XTREAM_TTL_MS) return hit.promise;
   const promise = withConcurrencyLimit(load);
   xtreamCache.set(key, { at: Date.now(), promise });
+  promise.then((list) => xtreamResolved.set(key, { at: Date.now(), list })).catch(() => undefined);
   promise.catch(() => xtreamCache.delete(key));
   return promise;
 }
@@ -175,4 +181,38 @@ export async function getSchedule(playlist: Playlist, item: CatalogItem): Promis
 /** Programme en cours à l'instant `now` dans une liste triée. */
 export function findCurrent(list: EpgProgramme[], now: number): EpgProgramme | undefined {
   return list.find((p) => p.start <= now && p.end > now);
+}
+
+/**
+ * Grilles connues localement pour un lot de chaînes d'une playlist, sans
+ * requête par chaîne : guide XMLTV (cache mémoire / disque, téléchargé au
+ * besoin) ou, pour l'API Xtream, les réponses déjà reçues pendant la session.
+ * Sert à la recherche par programme (« En ce moment : … »).
+ */
+export async function getKnownSchedules(
+  playlist: Playlist,
+  items: CatalogItem[],
+): Promise<Map<string, EpgProgramme[]>> {
+  const out = new Map<string, EpgProgramme[]>();
+  const now = Date.now();
+  const source = await getEpgSource(playlist);
+  if (source.type === 'xmltv') {
+    const guide = await loadXmltvGuide(playlist, source.url);
+    for (const item of items) {
+      if (item.kind !== 'live') continue;
+      const list = lookupGuide(guide, item);
+      if (list.length > 0) out.set(item.id, list);
+    }
+  } else if (source.type === 'xtream-api') {
+    for (const item of items) {
+      for (const kind of ['short', 'full']) {
+        const hit = xtreamResolved.get(`${playlist.id}:${kind}:${item.id}`);
+        if (hit && now - hit.at < XTREAM_TTL_MS && hit.list.length > 0) {
+          out.set(item.id, hit.list);
+          break;
+        }
+      }
+    }
+  }
+  return out;
 }

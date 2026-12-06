@@ -1,11 +1,13 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
 import { Screen, TAB_EDGES } from '@/components/Screen';
+import { SegmentedTabs } from '@/components/SegmentedTabs';
 import { LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
+import { AiSearchPanel } from '@/components/search/AiSearchPanel';
 import { PeopleRow } from '@/components/search/PeopleRow';
 import { useActiveProfile } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
@@ -17,6 +19,12 @@ import { colors } from '@/theme';
 import { openDetail } from '@/utils/discoveryNavigation';
 import { openPlayer } from '@/utils/navigation';
 
+type SearchMode = 'text' | 'ai';
+const MODE_OPTIONS: { value: SearchMode; label: string }[] = [
+  { value: 'text', label: '🔍 Recherche' },
+  { value: 'ai', label: '✨ Recherche IA' },
+];
+
 const PEOPLE_DEBOUNCE_MS = 300;
 const MAX_PEOPLE = 12;
 
@@ -27,6 +35,14 @@ const MAX_PEOPLE = 12;
 export default function SearchScreen() {
   const profile = useActiveProfile();
   const { isTV } = useDeviceType();
+  const params = useLocalSearchParams<{ mode?: string; q?: string }>();
+  const [mode, setMode] = useState<SearchMode>(params.mode === 'ai' ? 'ai' : 'text');
+  // Ouverture depuis l'accueil avec `?mode=ai` : bascule même si l'écran était déjà monté.
+  const [lastParamMode, setLastParamMode] = useState(params.mode);
+  if (params.mode !== lastParamMode) {
+    setLastParamMode(params.mode);
+    if (params.mode === 'ai') setMode('ai');
+  }
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [sources, setSources] = useState<SearchSources | null>(null);
@@ -135,50 +151,57 @@ export default function SearchScreen() {
   return (
     <Screen edges={TAB_EDGES} contentStyle={styles.content}>
       {isTV ? <Text style={styles.tvTitle}>Recherche</Text> : null}
-      <TextField
-        label=""
-        value={query}
-        onChangeText={setQuery}
-        placeholder="🔍 Chaîne, film ou série…"
-        autoFocus={!isTV}
-        hasTVPreferredFocus={isTV}
-        returnKeyType="search"
-        autoCapitalize="none"
-        accessibilityLabel="Rechercher dans les chaînes, films et séries"
-      />
-      {error ? (
-        <Text style={styles.error}>⚠️ {error}</Text>
-      ) : !sources ? (
-        <LoadingView label="Préparation de la recherche…" />
-      ) : !searching ? (
-        <Text style={styles.hint}>
-          Tapez au moins 2 lettres : la recherche couvre {sources.channels.length.toLocaleString('fr-FR')} chaînes et{' '}
-          {sources.catalog.items.length.toLocaleString('fr-FR')} films et séries de vos playlists.
-        </Text>
-      ) : sections.length === 0 && people.length === 0 ? (
-        peopleLoading ? (
-          <LoadingView label="Recherche des acteurs…" />
-        ) : (
-        <Text style={styles.hint}>Aucun résultat pour « {deferredQuery.trim()} ».</Text>
-        )
+      <SegmentedTabs options={MODE_OPTIONS} value={mode} onChange={setMode} />
+      {mode === 'ai' ? (
+        <AiSearchPanel profileId={profile.id} sources={sources} isTV={isTV} initialQuery={params.q} />
       ) : (
-        <ScrollView style={styles.results} contentContainerStyle={styles.resultsContent} keyboardShouldPersistTaps="handled">
-          {sections.map((s) => (
-            <View key={s.key} style={isTV ? styles.sectionTV : undefined}>
-              <MediaRow title={s.title} cards={s.cards} variant={s.variant} isTV={isTV} />
-            </View>
-          ))}
-          {people.length > 0 ? (
-            <View style={isTV ? styles.sectionTV : undefined}>
-              <PeopleRow
-                title={`🎭 Acteurs & Réalisateurs (${people.length})`}
-                people={people}
-                isTV={isTV}
-                onPress={openPerson}
-              />
-            </View>
-          ) : null}
-        </ScrollView>
+        <>
+        <TextField
+          label=""
+          value={query}
+          onChangeText={setQuery}
+          placeholder="🔍 Chaîne, film ou série…"
+          autoFocus={!isTV}
+          hasTVPreferredFocus={isTV}
+          returnKeyType="search"
+          autoCapitalize="none"
+          accessibilityLabel="Rechercher dans les chaînes, films et séries"
+        />
+        {error ? (
+          <Text style={styles.error}>⚠️ {error}</Text>
+        ) : !sources ? (
+          <LoadingView label="Préparation de la recherche…" />
+        ) : !searching ? (
+          <Text style={styles.hint}>
+            Tapez au moins 2 lettres : la recherche couvre {sources.channels.length.toLocaleString('fr-FR')} chaînes et{' '}
+            {sources.catalog.items.length.toLocaleString('fr-FR')} films et séries de vos playlists.
+          </Text>
+        ) : sections.length === 0 && people.length === 0 ? (
+          peopleLoading ? (
+            <LoadingView label="Recherche des acteurs…" />
+          ) : (
+          <Text style={styles.hint}>Aucun résultat pour « {deferredQuery.trim()} ».</Text>
+          )
+        ) : (
+          <ScrollView style={styles.results} contentContainerStyle={styles.resultsContent} keyboardShouldPersistTaps="handled">
+            {sections.map((s) => (
+              <View key={s.key} style={isTV ? styles.sectionTV : undefined}>
+                <MediaRow title={s.title} cards={s.cards} variant={s.variant} isTV={isTV} />
+              </View>
+            ))}
+            {people.length > 0 ? (
+              <View style={isTV ? styles.sectionTV : undefined}>
+                <PeopleRow
+                  title={`🎭 Acteurs & Réalisateurs (${people.length})`}
+                  people={people}
+                  isTV={isTV}
+                  onPress={openPerson}
+                />
+              </View>
+            ) : null}
+          </ScrollView>
+        )}
+        </>
       )}
     </Screen>
   );

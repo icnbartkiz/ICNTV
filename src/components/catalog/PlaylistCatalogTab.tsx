@@ -6,6 +6,8 @@ import { Button } from '@/components/Button';
 import { Focusable } from '@/components/Focusable';
 import { Screen, TAB_EDGES } from '@/components/Screen';
 import { LoadingView } from '@/components/StateViews';
+import { TextField } from '@/components/TextField';
+import { LiveQuickSearch } from '@/components/live/LiveQuickSearch';
 import { LiveCategoryList } from '@/components/live/LiveCategoryList';
 import { LiveTvLayout } from '@/components/live/LiveTvLayout';
 import { PosterBrowser } from '@/components/media/PosterBrowser';
@@ -34,6 +36,8 @@ export function PlaylistCatalogTab({ kind }: { kind: ContentKind }) {
   const { isTV } = useDeviceType();
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
   const [selectedId, setSelectedId] = useState<string | undefined>(lastSelected[kind]);
+  /** Recherche rapide (onglet TV en direct uniquement). */
+  const [liveQuery, setLiveQuery] = useState('');
 
   // Relu à chaque affichage : partage modifié, playlist ajoutée / supprimée.
   useFocusEffect(
@@ -82,7 +86,32 @@ export function PlaylistCatalogTab({ kind }: { kind: ContentKind }) {
   return (
     <Screen edges={TAB_EDGES} contentStyle={[styles.content, isTV && kind !== 'live' && styles.contentCompactTV]}>
       {/* Films / Séries sur TV : pas de grand titre (le rail indique l'onglet), place aux jaquettes. */}
-      {isTV && kind === 'live' ? <Text style={styles.tvTitle}>{CONTENT_KIND_LABELS[kind]}</Text> : null}
+      {kind === 'live' ? (
+        <View style={styles.liveHeader}>
+          {isTV ? <Text style={styles.tvTitle}>{CONTENT_KIND_LABELS[kind]}</Text> : null}
+          <TextField
+            label=""
+            value={liveQuery}
+            onChangeText={setLiveQuery}
+            placeholder="🔍 Chaîne, catégorie ou programme en cours…"
+            returnKeyType="search"
+            autoCapitalize="none"
+            clearButtonMode="while-editing"
+            accessibilityLabel="Rechercher une chaîne, une catégorie ou un programme en cours"
+            containerStyle={styles.liveSearch}
+          />
+          {liveQuery ? (
+            <Focusable
+              onPress={() => setLiveQuery('')}
+              focusScale={1.05}
+              accessibilityLabel="Effacer la recherche"
+              style={styles.clear}
+            >
+              <Text style={styles.chipText}>✕</Text>
+            </Focusable>
+          ) : null}
+        </View>
+      ) : null}
       {playlists.length > 1 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsList} contentContainerStyle={styles.chips}>
           {playlists.map((p) => {
@@ -105,7 +134,9 @@ export function PlaylistCatalogTab({ kind }: { kind: ContentKind }) {
         </ScrollView>
       ) : null}
       <View style={styles.fill}>
-        {kind === 'live' ? (
+        {kind === 'live' && liveQuery.trim() ? (
+          <LiveQuickSearch key={selected.id} playlist={selected} query={liveQuery} />
+        ) : kind === 'live' ? (
           isTV ? (
             <LiveTvLayout key={selected.id} playlist={selected} />
           ) : (
@@ -136,6 +167,22 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 26,
     fontWeight: '900',
+  },
+  liveHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  liveSearch: {
+    flex: 1,
+  },
+  clear: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
   },
   chipsList: {
     flexGrow: 0,

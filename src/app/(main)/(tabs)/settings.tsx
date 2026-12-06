@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { Button } from '@/components/Button';
 import { Screen, TAB_EDGES } from '@/components/Screen';
 import { TmdbKeySection } from '@/components/TmdbKeySection';
+import { AiKeySection } from '@/components/settings/AiKeySection';
 import { PlaybackSection } from '@/components/settings/PlaybackSection';
 import { VpnSection } from '@/components/settings/VpnSection';
 import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
@@ -98,6 +99,8 @@ export default function SettingsScreen() {
       <VpnSection />
 
       <TmdbKeySection />
+
+      <AiKeySection />
 
       {pinPrompt}
     </Screen>

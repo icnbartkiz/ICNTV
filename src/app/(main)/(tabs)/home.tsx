@@ -137,6 +137,7 @@ export default function HomeScreen() {
   };
 
   const openSearch = () => router.navigate('/search');
+  const openAiSearch = () => router.navigate({ pathname: '/search', params: { mode: 'ai' } });
 
   // --- Auto-scroll vertical (TV) : la ligne focalisée remonte vers le centre ----------
 
@@ -267,6 +268,15 @@ export default function HomeScreen() {
         <Text style={styles.searchText} numberOfLines={1}>
           🔍 {isTV ? 'Rechercher une chaîne, un film, une série…' : 'Chaînes, films, séries…'}
         </Text>
+      </Focusable>
+      <Focusable
+        onPress={openAiSearch}
+        onFocus={scrollToTop}
+        focusScale={1.05}
+        accessibilityLabel="Recherche IA en langage naturel"
+        style={[styles.pill, styles.pillAi]}
+      >
+        <Text style={styles.pillText}>{isTV ? '✨ Recherche IA' : '✨ IA'}</Text>
       </Focusable>
       <Focusable
         onPress={() => setSurpriseOpen(true)}
@@ -414,6 +424,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderRadius: 999,
     backgroundColor: 'rgba(0,210,255,0.16)',
+  },
+  pillAi: {
+    backgroundColor: 'rgba(168,85,247,0.28)',
   },
   pillText: {
     color: colors.text,

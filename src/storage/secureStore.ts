@@ -58,3 +58,11 @@ export const tmdbKeyStore = {
     else await SecureStore.deleteItemAsync(secureKeys.tmdbApiKey);
   },
 };
+
+export const aiKeyStore = {
+  get: () => SecureStore.getItemAsync(secureKeys.aiApiKey),
+  async set(key: string | null): Promise<void> {
+    if (key) await SecureStore.setItemAsync(secureKeys.aiApiKey, key.trim());
+    else await SecureStore.deleteItemAsync(secureKeys.aiApiKey);
+  },
+};

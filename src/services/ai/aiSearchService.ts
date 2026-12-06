@@ -1,0 +1,241 @@
+/**
+ * Recherche IA en langage naturel (Google AI Studio / Gemini).
+ *
+ * - Clé : personnalisée (SecureStore) > `EXPO_PUBLIC_AI_API_KEY` (.env / EAS).
+ *   Aucune clé : analyse hors-ligne uniquement.
+ * - Endpoint officiel `v1beta/models/{model}:generateContent`, clé passée dans
+ *   l'en-tête `X-goog-api-key` (jamais dans l'URL).
+ * - Modèles : `gemini-flash-latest`, repli `gemini-2.5-flash` puis
+ *   `gemini-3.5-flash-lite` (recommandé par l'API quand 2.5 est retiré), puis
+ *   parseur local hors-ligne (réseau, quota, clé refusée, réponse illisible).
+ *   Un modèle en échec (404, délai, 5xx) est ignoré 10 min pour rester rapide.
+ */
+import { createTimeoutSignal, NetworkError, toNetworkError } from '../http';
+import { AI_GENRES, isEmptyFilters, sanitizeAiFilters, type AiFilters } from './aiFilters';
+import { parseNaturalQuery } from './localNlpParser';
+import { aiKeyStore } from '@/storage/secureStore';
+
+/** Clé par défaut, fournie par l'environnement de build (jamais écrite dans le code). */
+export const DEFAULT_AI_API_KEY = (process.env.EXPO_PUBLIC_AI_API_KEY ?? '').trim();
+
+const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+export const AI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'] as const;
+const TIMEOUT_MS = 15_000;
+const MODEL_RETRY_MS = 10 * 60_000;
+
+/** Modèles en échec récent (introuvable, délai dépassé, erreur serveur) : date de l'échec. */
+const failedModels = new Map<string, number>();
+
+/** Modèles à essayer, ceux en échec récent en dernier. */
+function modelOrder(): string[] {
+  const now = Date.now();
+  const healthy = AI_MODELS.filter((m) => now - (failedModels.get(m) ?? 0) > MODEL_RETRY_MS);
+  return [...healthy, ...AI_MODELS.filter((m) => !healthy.includes(m))];
+}
+
+function noteFailure(model: string, error: unknown) {
+  if (!(error instanceof NetworkError)) return;
+  if (error.code === 'timeout' || error.status === 404 || (error.status !== undefined && error.status >= 500)) {
+    failedModels.set(model, Date.now());
+  }
+}
+
+// --- Clé ------------------------------------------------------------------------------
+
+export type AiKeySource = 'custom' | 'default' | 'none';
+
+let keyPromise: Promise<{ key: string; source: AiKeySource }> | null = null;
+const resolveKey = () =>
+  (keyPromise ??= aiKeyStore
+    .get()
+    .catch(() => null)
+    .then((custom) =>
+      custom?.trim()
+        ? { key: custom.trim(), source: 'custom' as const }
+        : { key: DEFAULT_AI_API_KEY, source: DEFAULT_AI_API_KEY ? ('default' as const) : ('none' as const) },
+    ));
+
+export interface AiKeyInfo {
+  source: AiKeySource;
+  /** « ••••VWA » : jamais la clé complète à l'écran. */
+  masked: string;
+}
+
+export const maskKey = (key: string) => `••••${key.slice(-4)}`;
+
+export async function getAiKeyInfo(): Promise<AiKeyInfo> {
+  const { key, source } = await resolveKey();
+  return { source, masked: key ? maskKey(key) : '' };
+}
+
+/** Enregistre une clé personnalisée, ou `null` pour revenir à la clé intégrée. */
+export async function setAiApiKey(key: string | null) {
+  await aiKeyStore.set(key?.trim() || null);
+  keyPromise = null;
+}
+
+// --- Appel Gemini ----------------------------------------------------------------------
+
+const SYSTEM_PROMPT = `Tu es le moteur de recherche de l'application IPTV ICNTV (films, séries, chaînes TV en direct avec guide EPG).
+Traduis la demande de l'utilisateur (souvent en français, parfois dictée à la voix) en filtres JSON stricts.
+Règles :
+- contentType : "movie", "series", "live" (chaîne TV, direct, match, info, JT, en ce moment) ou "all" si rien n'est précisé.
+- includeGenres / excludeGenres : uniquement parmi ${AI_GENRES.join(', ')}. Les négations (« sans », « pas de », « évite ») vont dans excludeGenres. « Qui fait peur » = horror.
+- actorName : nom complet d'un acteur ou réalisateur cité, sinon null. Corrige l'orthographe si elle est évidente.
+- yearMin / yearMax : années (ex. « récent » = ${new Date().getFullYear() - 3} au minimum ; « années 90 » = 1990–1999 ; « ancien / classique » = yearMax 1999), sinon null.
+- minRating : note minimale sur 10 (« bien noté » = 7, « excellent / chef-d'œuvre » = 7.5), sinon null.
+- maxDurationMinutes : durée maximale (« court » = 100, « moins de 2 h » = 120), sinon null.
+- epgKeywords : mots précis à chercher dans le programme en cours des chaînes (ex. "Ligue 1", "rugby", "journal"), sinon [].
+- titleKeywords : mots d'un titre précis cité par l'utilisateur, sinon [].
+- explanation : une phrase courte en français décrivant ce que tu as compris.
+Ne réponds que par l'objet JSON.`;
+
+const RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    contentType: { type: 'STRING', enum: ['all', 'movie', 'series', 'live'] },
+    includeGenres: { type: 'ARRAY', items: { type: 'STRING', enum: [...AI_GENRES] } },
+    excludeGenres: { type: 'ARRAY', items: { type: 'STRING', enum: [...AI_GENRES] } },
+    actorName: { type: 'STRING', nullable: true },
+    yearMin: { type: 'INTEGER', nullable: true },
+    yearMax: { type: 'INTEGER', nullable: true },
+    minRating: { type: 'NUMBER', nullable: true },
+    maxDurationMinutes: { type: 'INTEGER', nullable: true },
+    epgKeywords: { type: 'ARRAY', items: { type: 'STRING' } },
+    titleKeywords: { type: 'ARRAY', items: { type: 'STRING' } },
+    explanation: { type: 'STRING' },
+  },
+  required: ['contentType', 'includeGenres', 'excludeGenres', 'epgKeywords', 'titleKeywords', 'explanation'],
+} as const;
+
+interface GeminiResponse {
+  candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+  promptFeedback?: { blockReason?: string };
+  error?: { message?: string; status?: string };
+}
+
+/** POST generateContent ; renvoie le texte de la première réponse. */
+async function generate(model: string, apiKey: string, body: unknown, signal?: AbortSignal): Promise<string> {
+  const timeout = createTimeoutSignal(TIMEOUT_MS, signal);
+  try {
+    const response = await fetch(`${API_BASE}/${model}:generateContent`, {
+      method: 'POST',
+      signal: timeout.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(body),
+    });
+    const data = (await response.json().catch(() => ({}))) as GeminiResponse;
+    if (!response.ok) {
+      const detail = data.error?.message ? ` : ${data.error.message}` : '';
+      if (response.status === 400 && /api key/i.test(detail)) throw new NetworkError('auth', `Clé IA refusée${detail}`, 400);
+      if (response.status === 401 || response.status === 403) throw new NetworkError('auth', `Clé IA refusée (HTTP ${response.status})${detail}`, response.status);
+      if (response.status === 429) throw new NetworkError('http', 'Quota IA atteint (HTTP 429).', 429);
+      throw new NetworkError('http', `IA indisponible (HTTP ${response.status})${detail}`, response.status);
+    }
+    if (data.promptFeedback?.blockReason) throw new NetworkError('parse', `Demande bloquée par l'IA (${data.promptFeedback.blockReason}).`);
+    const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
+    if (!text.trim()) throw new NetworkError('parse', "Réponse vide de l'IA.");
+    return text;
+  } catch (error) {
+    throw toNetworkError(error, timeout.didTimeout(), !!signal?.aborted);
+  } finally {
+    timeout.cleanup();
+  }
+}
+
+function parseJson(text: string): unknown {
+  const cleaned = text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '');
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const object = /\{[\s\S]*\}/.exec(cleaned);
+    if (object) return JSON.parse(object[0]);
+    throw new NetworkError('parse', "Réponse IA illisible (JSON attendu).");
+  }
+}
+
+export interface AiInterpretation {
+  filters: AiFilters;
+  /** `gemini` : compris par l'IA ; `local` : parseur hors-ligne. */
+  source: 'gemini' | 'local';
+  model?: string;
+  /** Raison du repli sur le parseur local. */
+  warning?: string;
+}
+
+/**
+ * Traduit une phrase en filtres : Gemini (avec repli de modèle), sinon parseur
+ * local. Ne rejette jamais (sauf annulation).
+ */
+export async function interpretQuery(query: string, signal?: AbortSignal): Promise<AiInterpretation> {
+  const text = query.trim();
+  const { key } = await resolveKey();
+  if (!key) return { filters: parseNaturalQuery(text), source: 'local', warning: 'aucune clé IA configurée' };
+  const body = {
+    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents: [{ role: 'user', parts: [{ text }] }],
+    generationConfig: {
+      temperature: 0,
+      responseMimeType: 'application/json',
+      responseSchema: RESPONSE_SCHEMA,
+    },
+  };
+
+  let lastError = 'IA injoignable.';
+  for (const model of modelOrder()) {
+    try {
+      const filters = sanitizeAiFilters(parseJson(await generate(model, key, body, signal)));
+      if (isEmptyFilters(filters)) {
+        // Rien d'exploitable : le parseur local tente sa chance.
+        const local = parseNaturalQuery(text);
+        if (!isEmptyFilters(local)) return { filters: local, source: 'local', warning: "L'IA n'a extrait aucun critère." };
+      }
+      return { filters, source: 'gemini', model };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      noteFailure(model, error);
+      lastError = error instanceof Error ? error.message : String(error);
+      // Clé refusée : inutile d'essayer l'autre modèle.
+      if (error instanceof NetworkError && error.code === 'auth') break;
+    }
+  }
+  return { filters: parseNaturalQuery(text), source: 'local', warning: lastError };
+}
+
+export interface AiKeyTestResult {
+  ok: boolean;
+  message: string;
+  model?: string;
+  latencyMs?: number;
+}
+
+/** Vérifie une clé (ou la clé active) par une vraie requête generateContent. */
+export async function testAiKey(candidate?: string): Promise<AiKeyTestResult> {
+  const key = candidate?.trim() || (await resolveKey()).key;
+  if (!key) return { ok: false, message: 'Aucune clé IA configurée (EXPO_PUBLIC_AI_API_KEY ou clé personnalisée).' };
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: 'Réponds uniquement par le mot OK.' }] }],
+    generationConfig: { temperature: 0, maxOutputTokens: 64 },
+  };
+  let lastError = 'IA injoignable.';
+  for (const model of modelOrder()) {
+    const started = Date.now();
+    try {
+      await generate(model, key, body);
+      failedModels.delete(model);
+      return { ok: true, model, latencyMs: Date.now() - started, message: `Connexion réussie (${model}, ${Date.now() - started} ms).` };
+    } catch (error) {
+      noteFailure(model, error);
+      lastError = `${model} : ${error instanceof Error ? error.message : String(error)}`;
+      if (error instanceof NetworkError && error.code === 'auth') break;
+      // Réponse vide (jetons consommés par le raisonnement) : la clé fonctionne.
+      if (error instanceof NetworkError && error.code === 'parse') {
+        return { ok: true, model, latencyMs: Date.now() - started, message: `Connexion réussie (${model}).` };
+      }
+    }
+  }
+  return { ok: false, message: lastError };
+}
