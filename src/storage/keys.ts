@@ -19,6 +19,8 @@ export const storageKeys = {
   syncState: `${NS}:sync:state`,
   /** Progressions en attente d'envoi (hors-ligne) : `${profileId}|${progressKey}`. */
   syncPendingProgress: `${NS}:sync:pendingProgress`,
+  /** Progressions reçues pas encore retrouvées dans les playlists de l'appareil (réessayées). */
+  syncUnresolvedProgress: `${NS}:sync:unresolvedProgress`,
 };
 
 /** Clés SecureStore (alphanumérique, ".", "-", "_" uniquement). */

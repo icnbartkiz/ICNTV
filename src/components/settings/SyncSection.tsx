@@ -12,7 +12,13 @@ import {
   useSyncStatus,
   type SyncStatus,
 } from '@/services/sync/syncEngine';
-import { getSupabaseConfig, hasEnvSupabaseConfig, setSupabaseConfig } from '@/services/sync/supabaseSyncService';
+import {
+  envDiagnostic,
+  getSupabaseConfig,
+  hasEnvSupabaseConfig,
+  setSupabaseConfig,
+  testSupabaseConnection,
+} from '@/services/sync/supabaseSyncService';
 import { colors } from '@/theme';
 
 function formatDate(ms: number | null): string {
@@ -44,11 +50,13 @@ function statusLine(s: SyncStatus): { text: string; tone: 'ok' | 'warn' | 'error
 export function SyncSection({ preferFocus = false }: { preferFocus?: boolean }) {
   const status = useSyncStatus();
   const [code, setCode] = useState('');
-  const [busy, setBusy] = useState<'create' | 'connect' | 'sync' | 'config' | null>(null);
+  const [busy, setBusy] = useState<'create' | 'connect' | 'sync' | 'config' | 'test' | null>(null);
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const [url, setUrl] = useState('');
   const [key, setKey] = useState('');
   const envConfig = hasEnvSupabaseConfig();
+  // Section repliée si le build contient déjà les variables Supabase.
+  const [showConfig, setShowConfig] = useState(!envConfig);
 
   useEffect(() => {
     startSyncEngine();
@@ -67,6 +75,7 @@ export function SyncSection({ preferFocus = false }: { preferFocus?: boolean }) 
     }
   };
 
+  // Création : aucune lecture ni validation du champ « Code Foyer » (réservé au 2e appareil).
   const create = () =>
     run('create', async () => {
       const created = await createSyncedHousehold();
@@ -75,9 +84,9 @@ export function SyncSection({ preferFocus = false }: { preferFocus?: boolean }) 
 
   const connect = () =>
     run('connect', async () => {
-      await connectToHousehold(code);
+      const joined = await connectToHousehold(code);
       setCode('');
-      return 'Appareil connecté : profils, playlists et historique récupérés.';
+      return `Appareil connecté au foyer ${joined} : profils, playlists et historique récupérés.`;
     });
 
   const saveConfig = () =>
@@ -87,9 +96,12 @@ export function SyncSection({ preferFocus = false }: { preferFocus?: boolean }) 
       await setSupabaseConfig(url, key);
       setUrl('');
       setKey('');
-      await syncNow();
-      return 'Configuration Supabase enregistrée sur cet appareil.';
+      const result = await testSupabaseConnection();
+      void syncNow();
+      return `Configuration enregistrée sur cet appareil. ${result}`;
     });
+
+  const test = () => run('test', testSupabaseConnection);
 
   const disconnect = () =>
     Alert.alert(
@@ -172,34 +184,45 @@ export function SyncSection({ preferFocus = false }: { preferFocus?: boolean }) 
         </>
       ) : null}
 
-      {!envConfig ? (
-        <>
-          <Text style={styles.subsection}>Projet Supabase (cet appareil)</Text>
-          <Text style={styles.help}>
-            Le build ne contient pas EXPO_PUBLIC_SUPABASE_URL / EXPO_PUBLIC_SUPABASE_ANON_KEY : saisissez-les ici (stockés dans
-            le trousseau sécurisé de l’appareil).
-          </Text>
-          <TextField
-            label="URL du projet"
-            value={url}
-            onChangeText={setUrl}
-            placeholder="https://xxxx.supabase.co"
-            autoCapitalize="none"
-            keyboardType="url"
-          />
-          <TextField
-            label="Clé publique"
-            value={key}
-            onChangeText={setKey}
-            placeholder="sb_publishable_…"
-            autoCapitalize="none"
-            secureTextEntry
-          />
+      <Button
+        label={`${showConfig ? '▾' : '▸'} Configuration Supabase`}
+        variant="ghost"
+        onPress={() => setShowConfig((v) => !v)}
+      />
+      {showConfig ? (
+        <View style={styles.card}>
+          <ConfigInfo />
+          {!envConfig ? (
+            <>
+              <Text style={styles.help}>
+                Champs de secours (stockés dans le trousseau sécurisé de l’appareil), utilisés tant que le build ne contient pas
+                les variables EAS.
+              </Text>
+              <TextField
+                label="URL du projet"
+                value={url}
+                onChangeText={setUrl}
+                placeholder="https://xxxx.supabase.co"
+                autoCapitalize="none"
+                keyboardType="url"
+              />
+              <TextField
+                label="Clé publique"
+                value={key}
+                onChangeText={setKey}
+                placeholder="sb_publishable_…"
+                autoCapitalize="none"
+                secureTextEntry
+              />
+            </>
+          ) : null}
           <View style={styles.row}>
-            <Button label="Enregistrer" variant="secondary" onPress={() => void saveConfig()} loading={busy === 'config'} />
-            <ConfigInfo />
+            {!envConfig ? (
+              <Button label="Enregistrer et tester" variant="secondary" onPress={() => void saveConfig()} loading={busy === 'config'} />
+            ) : null}
+            <Button label="🩺 Tester la connexion" variant="secondary" onPress={() => void test()} loading={busy === 'test'} />
           </View>
-        </>
+        </View>
       ) : null}
 
       {message ? <Text style={[styles.help, message.ok ? styles.ok : styles.error]}>{message.text}</Text> : null}
@@ -207,14 +230,36 @@ export function SyncSection({ preferFocus = false }: { preferFocus?: boolean }) 
   );
 }
 
-/** Origine de la configuration active (jamais la clé elle-même). */
+const KEY_FORMATS = {
+  publishable: 'sb_publishable_… ✓',
+  jwt: 'JWT (eyJ…) ✓',
+  other: 'format inattendu ⚠️',
+  missing: 'absente ✗',
+} as const;
+
+/** Diagnostic : variables du build, configuration active (jamais la clé elle-même). */
 function ConfigInfo() {
-  const [text, setText] = useState('');
+  const [active, setActive] = useState('');
   const status = useSyncStatus();
+  const env = envDiagnostic();
   useEffect(() => {
-    void getSupabaseConfig().then((c) => setText(c ? `Actif : ${c.url.replace(/^https?:\/\//i, '')}` : 'Aucune configuration'));
+    void getSupabaseConfig().then((c) =>
+      setActive(
+        c
+          ? `Active : ${c.url.replace(/^https?:\/\//i, '')} (${c.source === 'env' ? 'variables du build' : 'saisie sur l’appareil'})`
+          : 'Aucune configuration active',
+      ),
+    );
   }, [status.configured]);
-  return <Text style={styles.help}>{text}</Text>;
+  return (
+    <>
+      <Text style={styles.help}>
+        Build : EXPO_PUBLIC_SUPABASE_URL {env.url ? 'présente ✓' : 'absente ✗'} · EXPO_PUBLIC_SUPABASE_ANON_KEY{' '}
+        {KEY_FORMATS[env.keyFormat]}
+      </Text>
+      <Text style={styles.help}>{active}</Text>
+    </>
+  );
 }
 
 const styles = StyleSheet.create({

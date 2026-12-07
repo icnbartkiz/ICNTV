@@ -3,8 +3,8 @@
  *
  * - Toutes les écritures restent d'abord locales (AsyncStorage / SecureStore) ;
  *   le cloud est rattrapé en arrière-plan, sans jamais bloquer l'interface.
- * - Profils (+ PIN), playlists (+ identifiants), favoris et historique récent :
- *   un document par foyer (`households.data`), fusionné en 3 voies (dernier état
+ * - Profils (+ PIN), favoris et historique récent (colonne `households.profiles`)
+ *   et playlists + identifiants (`households.playlists`), fusionnés en 3 voies (dernier état
  *   commun mémorisé par empreintes) : ajouts, modifications et suppressions des
  *   deux côtés sont conservés. Écriture protégée par verrou optimiste.
  * - Progression de lecture : table `watch_history`, clé média indépendante de
@@ -14,19 +14,23 @@
 import { useSyncExternalStore } from 'react';
 
 import { syncKeyFor } from './mediaKey';
+import { resolveRemoteRows } from './remoteMedia';
 import {
   createHousehold,
   fetchHousehold,
   fetchWatchHistory,
   generateHouseholdCode,
   getSupabaseConfig,
+  householdIdOf,
+  MISSING_CONFIG_MESSAGE,
   normalizeHouseholdCode,
+  SupabaseError,
   updateHousehold,
   upsertWatchHistory,
+  type EntityMap,
   type HouseholdRow,
   type WatchHistoryRow,
 } from './supabaseSyncService';
-import { NetworkError } from '../http';
 import { storageKeys } from '@/storage/keys';
 import { onStorageWrite, readJson, removeKeys, writeJson } from '@/storage/jsonStore';
 import { listAllPlaylists } from '@/storage/playlistRepository';
@@ -37,7 +41,6 @@ import {
   onProgressSaved,
   type PlaybackProgress,
   type ProgressMap,
-  type ProgressMeta,
 } from '@/storage/progressRepository';
 import { parentalPinStore, playlistSecretStore, profilePinStore } from '@/storage/secureStore';
 import type { LibraryItem, Playlist, PlaylistSecret, Profile } from '@/types/models';
@@ -55,14 +58,31 @@ interface PlaylistEntity {
   secret: PlaylistSecret | null;
 }
 
-/** Document `households.data` : entités à plat, clés préfixées. */
-interface HouseholdData {
-  version: 1;
-  /** `p:<profileId>` | `pl:<playlistId>` | `f:<profileId>|<itemKey>` | `h:<profileId>|<itemKey>` */
-  entities: Record<string, Entity>;
+/**
+ * Entités à plat, clés préfixées : `p:<profileId>`, `f:<profileId>|<itemKey>`,
+ * `h:<profileId>|<itemKey>` (colonne `profiles`) et `pl:<playlistId>` (colonne `playlists`).
+ */
+type Entity = ProfileEntity | PlaylistEntity | LibraryItem;
+
+const isPlaylistKey = (k: string) => k.startsWith('pl:');
+
+/** Colonnes `profiles` / `playlists` → entités (valeurs non objet ignorées). */
+function entitiesOf(row: HouseholdRow): Record<string, Entity> {
+  const out: Record<string, Entity> = {};
+  for (const column of [row.profiles, row.playlists]) {
+    if (!column || typeof column !== 'object' || Array.isArray(column)) continue;
+    for (const [k, v] of Object.entries(column)) if (v && typeof v === 'object') out[k] = v as Entity;
+  }
+  return out;
 }
 
-type Entity = ProfileEntity | PlaylistEntity | LibraryItem;
+/** Entités → colonnes `profiles` / `playlists`. */
+function columnsOf(entities: Record<string, Entity>): { profiles: EntityMap; playlists: EntityMap } {
+  const profiles: EntityMap = {};
+  const playlists: EntityMap = {};
+  for (const [k, v] of Object.entries(entities)) (isPlaylistKey(k) ? playlists : profiles)[k] = v;
+  return { profiles, playlists };
+}
 
 const HISTORY_LIMIT = 100;
 
@@ -72,8 +92,10 @@ const libraryKey = (i: LibraryItem) => `${i.playlistId}:${i.kind}:${i.itemId}`;
 
 interface SyncState {
   code: string;
+  /** `households.id` (ou `sync_code` si la table n'a pas d'`id`) : clé de `watch_history`. */
   householdId: string;
-  revision: number;
+  /** `updated_at` de la dernière version lue / écrite (verrou optimiste). */
+  remoteUpdatedAt: string;
   /** Empreintes des entités après la dernière fusion réussie (pas de contenu sensible). */
   base: Record<string, string>;
   lastSyncAt: number | null;
@@ -309,18 +331,41 @@ async function loadPending() {
 
 const savePending = () => writeJson(storageKeys.syncPendingProgress, [...pending]);
 
-function toRow(householdId: string, profileId: string, key: string, p: PlaybackProgress): WatchHistoryRow {
+/** Seuil « vu » (identique à `progressRepository`) : `finished` n'est pas stocké dans le cloud. */
+const FINISHED_RATIO = 0.92;
+
+/** Ligne `watch_history` (colonnes exactes du schéma ; `id` attribué par la base). */
+function toRow(
+  householdId: string,
+  profileId: string,
+  key: string,
+  p: PlaybackProgress,
+  favorites: Set<string>,
+): WatchHistoryRow {
+  const meta = p.meta;
+  const isEpisode = /:episode:/.test(key);
+  const playlistId = key.slice(0, key.search(/:(vod|episode):/));
+  const favoriteKey = isEpisode && meta?.seriesId ? `${playlistId}:series:${meta.seriesId}` : key;
   return {
     household_id: householdId,
     profile_id: profileId,
-    media_key: syncKeyFor(key, p.meta),
-    local_key: key,
+    media_key: syncKeyFor(key, meta),
+    media_type: isEpisode ? 'series' : 'movie',
+    title: meta?.title || null,
+    poster_url: meta?.logo ?? null,
     position_seconds: Math.round(p.position * 10) / 10,
     duration_seconds: Math.round(p.duration * 10) / 10,
-    finished: p.finished,
-    meta: p.meta ?? null,
+    season_number: isEpisode ? (meta?.season ?? null) : null,
+    episode_number: isEpisode ? (meta?.episode ?? null) : null,
+    is_favorite: favorites.has(favoriteKey),
     updated_at: new Date(p.updatedAt).toISOString(),
   };
+}
+
+/** Clés `${playlistId}:${kind}:${itemId}` des favoris du profil. */
+async function favoriteKeys(profileId: string): Promise<Set<string>> {
+  const list = await readJson<LibraryItem[]>(storageKeys.favorites(profileId), []);
+  return new Set(list.map(libraryKey));
 }
 
 /** Envoie les progressions en attente (une seule ligne par média : la plus récente). */
@@ -335,11 +380,11 @@ async function flushPending(state: SyncState): Promise<void> {
   }
   const rows = new Map<string, WatchHistoryRow>();
   for (const [profileId, keys] of byProfile) {
-    const map = await getProgressMap(profileId);
+    const [map, favorites] = await Promise.all([getProgressMap(profileId), favoriteKeys(profileId)]);
     for (const key of keys) {
       const p = map[key];
       if (!p) continue;
-      const row = toRow(state.householdId, profileId, key, p);
+      const row = toRow(state.householdId, profileId, key, p, favorites);
       const id = `${profileId}|${row.media_key}`;
       if (!rows.has(id) || rows.get(id)!.updated_at < row.updated_at) rows.set(id, row);
     }
@@ -361,35 +406,61 @@ async function enqueueAllProgress() {
   setStatus({ pending: pending.size });
 }
 
-/** Reçoit les progressions des autres appareils ; la plus récente gagne. */
+/** Lignes reçues mais pas encore retrouvées dans les playlists (catalogue pas prêt…) : réessayées. */
+const MAX_UNRESOLVED = 200;
+/** Au-delà, un titre absent des playlists de cet appareil n'est plus recherché. */
+const UNRESOLVED_MAX_AGE_MS = 30 * 24 * 3_600_000;
+const readUnresolved = () => readJson<WatchHistoryRow[]>(storageKeys.syncUnresolvedProgress, []);
+
+/**
+ * Reçoit les progressions des autres appareils ; la plus récente gagne. Chaque
+ * ligne est rattachée aux entrées locales de même clé média, sinon retrouvée
+ * dans les playlists de l'appareil (TMDB / titre, saison / épisode).
+ */
 async function pullProgress(state: SyncState): Promise<{ state: SyncState; changed: boolean }> {
-  const rows = await fetchWatchHistory(state.code, state.householdId, state.lastPullIso ?? undefined);
+  const fresh = await fetchWatchHistory(state.code, state.householdId, state.lastPullIso ?? undefined);
+  const freshest = new Date(Date.now() - UNRESOLVED_MAX_AGE_MS).toISOString();
+  const retry = (await readUnresolved()).filter((r) => r.household_id === state.householdId && r.updated_at > freshest);
+  const rows = [...retry, ...fresh];
   if (rows.length === 0) return { state, changed: false };
   const byProfile = new Map<string, WatchHistoryRow[]>();
   rows.forEach((r) => byProfile.set(r.profile_id, [...(byProfile.get(r.profile_id) ?? []), r]));
   let changed = false;
+  const unresolved: WatchHistoryRow[] = [];
   for (const [profileId, list] of byProfile) {
     const local = await getProgressMap(profileId);
-    // Même média sous une autre clé locale (autre playlist) : mis à jour lui aussi.
+    // Même média sous une ou plusieurs clés locales (une par playlist).
     const localBySyncKey = new Map<string, string[]>();
     for (const [key, p] of Object.entries(local)) {
       const sk = syncKeyFor(key, p.meta);
       localBySyncKey.set(sk, [...(localBySyncKey.get(sk) ?? []), key]);
     }
+    const toEntry = (r: WatchHistoryRow): PlaybackProgress => {
+      const position = Number(r.position_seconds) || 0;
+      const duration = Number(r.duration_seconds) || 0;
+      return { position, duration, finished: duration > 0 && position / duration >= FINISHED_RATIO, updatedAt: Date.parse(r.updated_at) || Date.now() };
+    };
     const incoming: ProgressMap = {};
-    for (const r of list) {
-      const entry: PlaybackProgress = {
-        position: Number(r.position_seconds) || 0,
-        duration: Number(r.duration_seconds) || 0,
-        finished: !!r.finished,
-        updatedAt: Date.parse(r.updated_at) || Date.now(),
-        meta: (r.meta as ProgressMeta | null) ?? undefined,
-      };
-      if (entry.duration <= 0) continue;
-      for (const key of new Set([r.local_key, ...(localBySyncKey.get(r.media_key) ?? [])])) {
-        if (!incoming[key] || incoming[key].updatedAt < entry.updatedAt) incoming[key] = entry;
-      }
+    const put = (key: string, entry: PlaybackProgress) => {
+      if (!incoming[key] || incoming[key].updatedAt < entry.updatedAt) incoming[key] = entry;
+    };
+
+    // Plus récentes d'abord : ce sont elles que « Reprendre la lecture » affiche.
+    const sorted = [...list].sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+    const unmatched: WatchHistoryRow[] = [];
+    for (const r of sorted) {
+      if (!(Number(r.duration_seconds) > 0)) continue;
+      const keys = localBySyncKey.get(r.media_key);
+      if (keys?.length) keys.forEach((key) => put(key, { ...toEntry(r), meta: local[key].meta }));
+      else unmatched.push(r);
     }
+    const resolved = await resolveRemoteRows(profileId, unmatched).catch(() => new Map<WatchHistoryRow, never>());
+    for (const r of unmatched) {
+      const hit = resolved.get(r);
+      if (hit) put(hit.key, { ...toEntry(r), meta: hit.meta });
+      else unresolved.push(r);
+    }
+
     applying = true;
     try {
       if ((await mergeProgress(profileId, incoming)) > 0) changed = true;
@@ -397,17 +468,19 @@ async function pullProgress(state: SyncState): Promise<{ state: SyncState; chang
       applying = false;
     }
   }
-  const lastPullIso = rows.reduce((max, r) => (r.updated_at > max ? r.updated_at : max), state.lastPullIso ?? '');
-  return { state: { ...state, lastPullIso }, changed };
+  await writeJson(storageKeys.syncUnresolvedProgress, unresolved.slice(0, MAX_UNRESOLVED));
+  const lastPullIso = fresh.reduce((max, r) => (r.updated_at > max ? r.updated_at : max), state.lastPullIso ?? '');
+  return { state: { ...state, lastPullIso: lastPullIso || null }, changed };
 }
 
 // --- Synchronisation ------------------------------------------------------------------------
 
 const MAX_ATTEMPTS = 3;
 
+/** Raison réelle affichée dans les Paramètres (réseau / VPN, configuration, HTTP + message Supabase). */
 function describeError(error: unknown): { phase: SyncPhase; message: string } {
-  if (error instanceof NetworkError && (error.code === 'network' || error.code === 'timeout')) {
-    return { phase: 'offline', message: 'Hors-ligne : les données restent sur cet appareil et seront envoyées au retour du réseau.' };
+  if (error instanceof SupabaseError && (error.kind === 'network' || error.kind === 'timeout')) {
+    return { phase: 'offline', message: `${error.message} Les données restent sur cet appareil et seront envoyées au retour du réseau.` };
   }
   return { phase: 'error', message: error instanceof Error ? error.message : String(error) };
 }
@@ -417,9 +490,9 @@ async function syncHousehold(state: SyncState): Promise<{ state: SyncState; prof
   let profiles = false;
   let library = false;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const row = await fetchHousehold<HouseholdData>(state.code);
-    if (!row) throw new NetworkError('http', `Foyer ${state.code} introuvable (supprimé ?).`, 404);
-    const remote = row.data?.entities ?? {};
+    const row = await fetchHousehold(state.code);
+    if (!row) throw new SupabaseError('http', `Foyer ${state.code} introuvable (supprimé, ou règle RLS « select » absente).`, 404);
+    const remote = entitiesOf(row);
     const local = await collectLocal();
     const merged = mergeEntities(state.base, local, remote);
     const applied = await applyLocal(local, merged);
@@ -427,13 +500,14 @@ async function syncHousehold(state: SyncState): Promise<{ state: SyncState; prof
     library ||= applied.library;
     const base = hashAll(merged);
     if (stableStringify(hashAll(remote)) === stableStringify(base)) {
-      return { state: { ...state, revision: row.revision, base }, profiles, library };
+      return { state: { ...state, remoteUpdatedAt: row.updated_at, base }, profiles, library };
     }
-    const saved = await updateHousehold<HouseholdData>(state.code, row.id, row.revision, { version: 1, entities: merged });
-    if (saved) return { state: { ...state, revision: saved.revision, base }, profiles, library };
+    const columns = columnsOf(merged);
+    const saved = await updateHousehold(state.code, row.updated_at, columns.profiles, columns.playlists);
+    if (saved) return { state: { ...state, remoteUpdatedAt: saved.updated_at, base }, profiles, library };
     // Un autre appareil a écrit entre-temps : on relit et on refusionne (base inchangée).
   }
-  throw new NetworkError('http', 'Synchronisation concurrente : réessayez dans un instant.');
+  throw new SupabaseError('http', 'Synchronisation concurrente avec un autre appareil : réessayez dans un instant.');
 }
 
 let running: Promise<void> | null = null;
@@ -485,39 +559,61 @@ async function runOnce() {
 
 // --- Foyer : création, connexion, déconnexion -----------------------------------------------
 
+/**
+ * « Créer un espace synchronisé » : génère un code `ICN-XXXXXX`, crée la ligne
+ * `households` et envoie profils, playlists et historique. N'utilise jamais le
+ * champ « Code Foyer » (réservé à la connexion d'un autre appareil).
+ */
 export async function createSyncedHousehold(): Promise<string> {
-  if (!(await getSupabaseConfig())) throw new Error('Supabase non configuré : renseignez l’URL et la clé publique.');
+  if (!(await getSupabaseConfig())) throw new SupabaseError('config', MISSING_CONFIG_MESSAGE);
   const local = await collectLocal();
-  let row: HouseholdRow<HouseholdData> | null = null;
+  const columns = columnsOf(local);
+  let row: HouseholdRow | null = null;
   let code = '';
   for (let attempt = 0; attempt < 3 && !row; attempt++) {
     code = generateHouseholdCode();
     try {
-      row = await createHousehold<HouseholdData>(code, { version: 1, entities: local });
+      row = await createHousehold(code, columns.profiles, columns.playlists);
     } catch (error) {
-      // 409 : code déjà pris (très improbable) → nouveau code.
-      if (!(error instanceof NetworkError && error.status === 409)) throw error;
+      // Code déjà pris (très improbable) → nouveau code ; toute autre erreur remonte telle quelle.
+      if (!(error instanceof SupabaseError && (error.status === 409 || error.pgCode === '23505'))) throw error;
     }
   }
-  if (!row) throw new Error('Impossible de générer un Code Foyer unique.');
-  await writeState({ code, householdId: row.id, revision: row.revision, base: hashAll(local), lastSyncAt: null, lastPullIso: null });
+  if (!row) throw new SupabaseError('http', 'Impossible de générer un Code Foyer unique : réessayez.');
+  await writeState({
+    code,
+    householdId: householdIdOf(row),
+    remoteUpdatedAt: row.updated_at,
+    base: hashAll(local),
+    lastSyncAt: null,
+    lastPullIso: null,
+  });
   await enqueueAllProgress();
   await syncNow();
   return code;
 }
 
-/** Connecte cet appareil à un foyer existant : profils, playlists et historique arrivent aussitôt. */
-export async function connectToHousehold(input: string): Promise<void> {
+/** « Connecter cet appareil » : profils, playlists et historique arrivent aussitôt. */
+export async function connectToHousehold(input: string): Promise<string> {
   const code = normalizeHouseholdCode(input);
-  if (!code) throw new Error('Code Foyer invalide (format ICN-XXXXXX).');
-  if (!(await getSupabaseConfig())) throw new Error('Supabase non configuré : renseignez l’URL et la clé publique.');
-  const row = await fetchHousehold<HouseholdData>(code);
-  if (!row) throw new Error(`Aucun foyer pour le code ${code}.`);
+  if (!code) throw new Error('Code Foyer invalide : saisissez « ICN- » suivi de 6 caractères (ex. ICN-A7K9P2).');
+  if (!(await getSupabaseConfig())) throw new SupabaseError('config', MISSING_CONFIG_MESSAGE);
+  const row = await fetchHousehold(code);
+  if (!row) throw new Error(`Aucun foyer ne correspond au code ${code}. Vérifiez le code affiché sur le premier appareil.`);
   // Base vide : tout ce qui existe des deux côtés est réuni (rien n'est supprimé).
-  await writeState({ code, householdId: row.id, revision: row.revision, base: {}, lastSyncAt: null, lastPullIso: null });
+  await writeState({
+    code,
+    householdId: householdIdOf(row),
+    remoteUpdatedAt: row.updated_at,
+    base: {},
+    lastSyncAt: null,
+    lastPullIso: null,
+  });
   await enqueueAllProgress();
   await syncNow();
-  if (getSyncStatus().phase === 'error') throw new Error(getSyncStatus().message ?? 'Synchronisation impossible.');
+  const after = getSyncStatus();
+  if (after.phase === 'error' || after.phase === 'offline') throw new Error(after.message ?? 'Synchronisation impossible.');
+  return code;
 }
 
 /** Déconnecte cet appareil : les données locales restent, le cloud n'est plus mis à jour. */

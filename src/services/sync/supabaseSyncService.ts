@@ -7,17 +7,72 @@
  * - Clés 2026 `sb_publishable_…` : uniquement l'en-tête `apikey` (PostgREST
  *   refuse ces clés en `Authorization: Bearer`). Anciennes clés JWT (`eyJ…`) :
  *   `apikey` + `Authorization: Bearer`.
- * - Accès limité par RLS au foyer dont le code est envoyé dans `x-household-code`
- *   (voir `supabase/schema.sql`).
+ * - Colonnes exactes du schéma (rien d'autre n'est lu ni écrit) :
+ *   - `households` : id, sync_code, email, pin_hash, profiles, playlists,
+ *     updated_at (`email` / `pin_hash` ne sont pas utilisés par l'app) ;
+ *   - `watch_history` : id, household_id, profile_id, media_key, media_type,
+ *     title, poster_url, position_seconds, duration_seconds, season_number,
+ *     episode_number, is_favorite, updated_at.
+ *   Accès limité par RLS au foyer dont le code est envoyé dans
+ *   `x-household-code` (voir `supabase/schema.sql`).
+ * - Toute erreur remonte avec sa raison réelle (configuration, réseau / VPN,
+ *   statut HTTP + code et message PostgREST).
  */
-import { createTimeoutSignal, NetworkError, toNetworkError } from '../http';
+import { createTimeoutSignal } from '../http';
 import { supabaseConfigStore } from '@/storage/secureStore';
 
 const ENV_URL = (process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').trim();
 const ENV_KEY = (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '').trim();
 const TIMEOUT_MS = 15_000;
 
-export type SupabaseConfigSource = 'env' | 'custom' | 'none';
+// --- Erreurs explicites -------------------------------------------------------------------
+
+export type SupabaseErrorKind = 'config' | 'network' | 'timeout' | 'http' | 'parse';
+
+export class SupabaseError extends Error {
+  constructor(
+    public readonly kind: SupabaseErrorKind,
+    message: string,
+    public readonly status?: number,
+    /** Code PostgreSQL / PostgREST (42501, PGRST204, 23505…). */
+    public readonly pgCode?: string,
+  ) {
+    super(message);
+    this.name = 'SupabaseError';
+  }
+}
+
+export const MISSING_CONFIG_MESSAGE =
+  'Variables Supabase manquantes dans ce build (EXPO_PUBLIC_SUPABASE_URL / EXPO_PUBLIC_SUPABASE_ANON_KEY) : renseignez l’URL et la clé publique dans « Configuration Supabase ».';
+
+/** Conseil selon le code d'erreur PostgREST / PostgreSQL renvoyé. */
+function hintFor(pgCode: string | undefined, status: number): string {
+  switch (pgCode) {
+    case '42501':
+      return 'Droits manquants pour la clé publique (GRANT / RLS) : exécutez supabase/schema.sql dans Supabase › SQL Editor.';
+    case 'PGRST204':
+    case '42703':
+      return 'Colonne absente de la table : exécutez supabase/schema.sql pour mettre la table à jour.';
+    case 'PGRST205':
+    case '42P01':
+      return 'Table introuvable : exécutez supabase/schema.sql dans Supabase › SQL Editor.';
+    case '23505':
+      return 'Ce Code Foyer existe déjà.';
+    case '23514':
+      return 'Valeur refusée par une contrainte de la table (format du Code Foyer ?).';
+    case 'PGRST301':
+    case 'PGRST302':
+      return 'Clé Supabase refusée : vérifiez la clé publique (sb_publishable_… ou anon).';
+    default:
+      if (status === 401 || status === 403) return 'Accès refusé : vérifiez la clé publique et les règles RLS (supabase/schema.sql).';
+      if (status === 404) return 'Ressource introuvable : vérifiez l’URL du projet Supabase.';
+      return '';
+  }
+}
+
+// --- Configuration ------------------------------------------------------------------------
+
+export type SupabaseConfigSource = 'env' | 'custom';
 
 export interface SupabaseConfig {
   url: string;
@@ -25,18 +80,29 @@ export interface SupabaseConfig {
   source: SupabaseConfigSource;
 }
 
-/** Configuration active : `.env` du build, sinon valeurs des Paramètres. Relue à chaque appel. */
+const cleanUrl = (url: string) => url.trim().replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
+
+/** Configuration active : `.env` / EAS du build, sinon valeurs des Paramètres. Relue à chaque appel. */
 export async function getSupabaseConfig(): Promise<SupabaseConfig | null> {
-  if (ENV_URL && ENV_KEY) return { url: ENV_URL.replace(/\/+$/, ''), apiKey: ENV_KEY, source: 'env' };
+  if (ENV_URL && ENV_KEY) return { url: cleanUrl(ENV_URL), apiKey: ENV_KEY, source: 'env' };
   const custom = await supabaseConfigStore.get().catch(() => ({ url: null, key: null }));
-  if (custom.url && custom.key) return { url: custom.url.replace(/\/+$/, ''), apiKey: custom.key, source: 'custom' };
+  if (custom.url && custom.key) return { url: cleanUrl(custom.url), apiKey: custom.key.trim(), source: 'custom' };
   return null;
+}
+
+/** Diagnostic des variables du build (jamais la clé elle-même). */
+export function envDiagnostic(): { url: boolean; key: boolean; keyFormat: 'publishable' | 'jwt' | 'other' | 'missing' } {
+  return {
+    url: !!ENV_URL,
+    key: !!ENV_KEY,
+    keyFormat: !ENV_KEY ? 'missing' : ENV_KEY.startsWith('sb_publishable_') ? 'publishable' : ENV_KEY.startsWith('eyJ') ? 'jwt' : 'other',
+  };
 }
 
 export const hasEnvSupabaseConfig = () => !!(ENV_URL && ENV_KEY);
 
 export function setSupabaseConfig(url: string | null, key: string | null) {
-  return supabaseConfigStore.set(url, key);
+  return supabaseConfigStore.set(url ? cleanUrl(url) : null, key);
 }
 
 /** En-têtes PostgREST selon le format de la clé. */
@@ -53,43 +119,71 @@ export function buildHeaders(apiKey: string, householdCode?: string, prefer = 'r
   return headers;
 }
 
+interface PostgrestError {
+  code?: string;
+  message?: string;
+  details?: string | null;
+  hint?: string | null;
+}
+
 async function rest<T>(
   method: 'GET' | 'POST' | 'PATCH',
   path: string,
   options: { code: string; body?: unknown; prefer?: string; signal?: AbortSignal },
 ): Promise<T> {
   const config = await getSupabaseConfig();
-  if (!config) throw new NetworkError('auth', 'Supabase non configuré (URL et clé publique).');
+  if (!config) throw new SupabaseError('config', MISSING_CONFIG_MESSAGE);
+  if (!/^https?:\/\/[^/]+/i.test(config.url)) {
+    throw new SupabaseError('config', `URL Supabase invalide : « ${config.url} » (attendu : https://xxxx.supabase.co).`);
+  }
+  const host = config.url.replace(/^https?:\/\//i, '').split('/')[0];
   const timeout = createTimeoutSignal(TIMEOUT_MS, options.signal);
+  let response: Response;
   try {
-    const response = await fetch(`${config.url}/rest/v1/${path}`, {
+    response = await fetch(`${config.url}/rest/v1/${path}`, {
       method,
       signal: timeout.signal,
       headers: buildHeaders(config.apiKey, options.code, options.prefer),
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     });
-    const text = await response.text();
-    const data: unknown = text ? JSON.parse(text) : null;
-    if (!response.ok) {
-      const message = (data as { message?: string } | null)?.message ?? `HTTP ${response.status}`;
-      if (response.status === 401 || response.status === 403) {
-        throw new NetworkError('auth', `Supabase refuse l'accès : ${message}`, response.status);
-      }
-      throw new NetworkError('http', `Supabase : ${message}`, response.status);
-    }
-    return data as T;
   } catch (error) {
-    throw toNetworkError(error, timeout.didTimeout(), !!options.signal?.aborted);
+    if (timeout.didTimeout()) {
+      throw new SupabaseError('timeout', `Supabase ne répond pas (délai de ${TIMEOUT_MS / 1000} s dépassé) : réseau lent ou VPN qui bloque ${host}.`);
+    }
+    const detail = error instanceof Error && error.message ? ` (${error.message})` : '';
+    throw new SupabaseError(
+      'network',
+      `Erreur réseau / VPN : ${host} est inaccessible${detail}. Vérifiez la connexion Internet, le VPN ou l’URL du projet.`,
+    );
   } finally {
     timeout.cleanup();
   }
+
+  const text = await response.text().catch(() => '');
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (response.ok) throw new SupabaseError('parse', `Réponse Supabase illisible (HTTP ${response.status}).`, response.status);
+    }
+  }
+  if (!response.ok) {
+    const err = (data && typeof data === 'object' ? data : {}) as PostgrestError;
+    const parts = [`HTTP ${response.status}`, err.code, err.message ?? (text.slice(0, 160) || response.statusText)].filter(Boolean);
+    const extra = [err.details, err.hint, hintFor(err.code, response.status)].filter(Boolean).join(' ');
+    throw new SupabaseError('http', `Supabase : ${parts.join(' · ')}${extra ? ` — ${extra}` : ''}`, response.status, err.code);
+  }
+  return data as T;
 }
 
 // --- Code Foyer ------------------------------------------------------------------------
 
 /** Sans 0/O, 1/I/L : lisible et facile à saisir à la télécommande. */
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-export const HOUSEHOLD_CODE_PATTERN = /^ICN-[A-Z0-9]{6}$/;
+const CODE_LENGTH = 6;
+/** Format accepté à la saisie : `ICN-` + 3 à 8 caractères (le générateur en produit 6). */
+export const HOUSEHOLD_CODE_PATTERN = /^ICN-[A-Z0-9]{3,8}$/;
 
 function randomIndexes(count: number): number[] {
   const cryptoApi = (globalThis as { crypto?: { getRandomValues?: (a: Uint32Array) => Uint32Array } }).crypto;
@@ -97,75 +191,113 @@ function randomIndexes(count: number): number[] {
   return Array.from({ length: count }, () => Math.floor(Math.random() * 2 ** 32));
 }
 
-/** « ICN-7KQ4MZ » : 6 caractères aléatoires (~887 millions de combinaisons). */
+/** « ICN-A7K9P2 » : 6 caractères aléatoires sans ambiguïté (~887 millions de combinaisons). */
 export function generateHouseholdCode(): string {
-  return `ICN-${randomIndexes(6)
+  return `ICN-${randomIndexes(CODE_LENGTH)
     .map((n) => CODE_ALPHABET[n % CODE_ALPHABET.length])
     .join('')}`;
 }
 
-/** Saisie tolérante : « icn 7kq4mz », « 7KQ4MZ », « ICN-7KQ-4MZ » → « ICN-7KQ4MZ ». */
+/**
+ * Saisie tolérante : `.trim().toUpperCase()`, espaces / tirets accidentels,
+ * préfixe facultatif. « icn a7k 9p2 », « A7K9P2 », « ICN-A7K-9P2 » → « ICN-A7K9P2 ».
+ */
 export function normalizeHouseholdCode(input: string): string | null {
-  const raw = input.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const body = raw.startsWith('ICN') && raw.length === 9 ? raw.slice(3) : raw;
+  const compact = input.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const body = compact.startsWith('ICN') ? compact.slice(3) : compact;
   const code = `ICN-${body}`;
   return HOUSEHOLD_CODE_PATTERN.test(code) ? code : null;
 }
 
 // --- Foyers ----------------------------------------------------------------------------
 
-export interface HouseholdRow<D = unknown> {
+export type EntityMap = Record<string, unknown>;
+
+/** Colonnes de `households` lues par l'app (`email` et `pin_hash` ne sont jamais touchées). */
+export interface HouseholdRow {
   id: string;
-  code: string;
-  data: D;
-  revision: number;
+  sync_code: string;
+  profiles: EntityMap | null;
+  playlists: EntityMap | null;
   updated_at: string;
 }
 
-export async function createHousehold<D>(code: string, data: D): Promise<HouseholdRow<D>> {
-  const rows = await rest<HouseholdRow<D>[]>('POST', 'households', { code, body: { code, data, revision: 1 } });
-  if (!rows?.[0]) throw new NetworkError('parse', 'Création du foyer : réponse vide.');
+const HOUSEHOLD_COLUMNS = 'id,sync_code,profiles,playlists,updated_at';
+
+/** Identifiant utilisé par `watch_history.household_id`. */
+export const householdIdOf = (row: HouseholdRow) => row.id;
+
+/** `POST /rest/v1/households` — corps : `{ sync_code, profiles, playlists, updated_at }`. */
+export async function createHousehold(syncCode: string, profiles: EntityMap, playlists: EntityMap): Promise<HouseholdRow> {
+  const rows = await rest<HouseholdRow[]>('POST', `households?select=${HOUSEHOLD_COLUMNS}`, {
+    code: syncCode,
+    body: { sync_code: syncCode, profiles, playlists, updated_at: new Date().toISOString() },
+    prefer: 'return=representation',
+  });
+  if (!rows?.[0]) {
+    throw new SupabaseError('parse', 'Foyer créé mais non relu : la règle RLS « select » de households est absente (exécutez supabase/schema.sql).');
+  }
   return rows[0];
 }
 
-export async function fetchHousehold<D>(code: string): Promise<HouseholdRow<D> | null> {
-  const rows = await rest<HouseholdRow<D>[]>('GET', `households?code=eq.${encodeURIComponent(code)}&select=*`, { code });
+export async function fetchHousehold(syncCode: string): Promise<HouseholdRow | null> {
+  const rows = await rest<HouseholdRow[]>('GET', `households?sync_code=eq.${encodeURIComponent(syncCode)}&select=${HOUSEHOLD_COLUMNS}`, {
+    code: syncCode,
+  });
   return rows?.[0] ?? null;
 }
 
 /**
- * Écriture conditionnelle (verrou optimiste) : `null` si un autre appareil a
- * écrit entre-temps (révision différente) — il faut relire et refusionner.
+ * Écriture conditionnelle (verrou optimiste sur `updated_at`) : `null` si un
+ * autre appareil a écrit entre-temps — il faut relire et refusionner.
  */
-export async function updateHousehold<D>(code: string, id: string, revision: number, data: D): Promise<HouseholdRow<D> | null> {
-  const rows = await rest<HouseholdRow<D>[]>('PATCH', `households?id=eq.${id}&revision=eq.${revision}`, {
-    code,
-    body: { data, revision: revision + 1, updated_at: new Date().toISOString() },
-  });
+export async function updateHousehold(
+  syncCode: string,
+  previousUpdatedAt: string,
+  profiles: EntityMap,
+  playlists: EntityMap,
+): Promise<HouseholdRow | null> {
+  const rows = await rest<HouseholdRow[]>(
+    'PATCH',
+    `households?sync_code=eq.${encodeURIComponent(syncCode)}&updated_at=eq.${encodeURIComponent(previousUpdatedAt)}&select=${HOUSEHOLD_COLUMNS}`,
+    { code: syncCode, body: { profiles, playlists, updated_at: new Date().toISOString() }, prefer: 'return=representation' },
+  );
   return rows?.[0] ?? null;
 }
 
 // --- Historique de lecture ------------------------------------------------------------
 
+export type WatchMediaType = 'movie' | 'series';
+
+/**
+ * Ligne `watch_history` envoyée / reçue. `id` est attribué par la base (jamais
+ * envoyé) : l'upsert s'appuie sur `household_id, profile_id, media_key`.
+ */
 export interface WatchHistoryRow {
   household_id: string;
   profile_id: string;
   media_key: string;
-  local_key: string;
+  media_type: WatchMediaType;
+  title: string | null;
+  poster_url: string | null;
   position_seconds: number;
   duration_seconds: number;
-  finished: boolean;
-  meta: unknown;
+  season_number: number | null;
+  episode_number: number | null;
+  is_favorite: boolean;
   updated_at: string;
 }
+
+const WATCH_HISTORY_COLUMNS =
+  'household_id,profile_id,media_key,media_type,title,poster_url,position_seconds,duration_seconds,season_number,episode_number,is_favorite,updated_at';
 
 const UPSERT_CHUNK = 200;
 
 /** Upsert (`on_conflict=household_id,profile_id,media_key`) ; la base garde la ligne la plus récente. */
-export async function upsertWatchHistory(code: string, rows: WatchHistoryRow[]): Promise<void> {
+export async function upsertWatchHistory(syncCode: string, rows: WatchHistoryRow[]): Promise<void> {
   for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
-    await rest('POST', 'watch_history?on_conflict=household_id,profile_id,media_key', {
-      code,
+    await rest('POST', `watch_history?on_conflict=household_id,profile_id,media_key&columns=${WATCH_HISTORY_COLUMNS}`, {
+      code: syncCode,
       body: rows.slice(i, i + UPSERT_CHUNK),
       prefer: 'resolution=merge-duplicates,return=minimal',
     });
@@ -173,22 +305,29 @@ export async function upsertWatchHistory(code: string, rows: WatchHistoryRow[]):
 }
 
 /** Lignes modifiées depuis `sinceIso` (tout l'historique si absent), par pages. */
-export async function fetchWatchHistory(code: string, householdId: string, sinceIso?: string): Promise<WatchHistoryRow[]> {
+export async function fetchWatchHistory(syncCode: string, householdId: string, sinceIso?: string): Promise<WatchHistoryRow[]> {
   const out: WatchHistoryRow[] = [];
   const pageSize = 1000;
   for (let offset = 0; ; offset += pageSize) {
     const since = sinceIso ? `&updated_at=gt.${encodeURIComponent(sinceIso)}` : '';
     const page = await rest<WatchHistoryRow[]>(
       'GET',
-      `watch_history?household_id=eq.${householdId}${since}&select=*&order=updated_at.asc&limit=${pageSize}&offset=${offset}`,
-      { code },
+      `watch_history?household_id=eq.${encodeURIComponent(householdId)}${since}&select=${WATCH_HISTORY_COLUMNS}&order=updated_at.asc&limit=${pageSize}&offset=${offset}`,
+      { code: syncCode },
     );
     out.push(...(page ?? []));
     if (!page || page.length < pageSize) return out;
   }
 }
 
-/** Test de connexion : la table `households` répond (aucune donnée lue sans code valide). */
-export async function pingSupabase(): Promise<void> {
-  await rest('GET', 'households?select=id&limit=1', { code: 'ICN-PING00' });
+/**
+ * Test de connexion (Paramètres) : URL joignable, clé acceptée, droits sur
+ * `households`. Renvoie un message lisible ; lève une `SupabaseError` sinon.
+ */
+export async function testSupabaseConnection(): Promise<string> {
+  const config = await getSupabaseConfig();
+  if (!config) throw new SupabaseError('config', MISSING_CONFIG_MESSAGE);
+  await rest('GET', 'households?select=sync_code&limit=1', { code: 'ICN-TEST00' });
+  const origin = config.source === 'env' ? 'variables du build' : 'configuration saisie sur l’appareil';
+  return `Connexion Supabase OK (${config.url.replace(/^https?:\/\//i, '')}, ${origin}).`;
 }
