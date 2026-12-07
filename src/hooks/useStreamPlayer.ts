@@ -1,15 +1,28 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEventListener } from 'expo';
 import { useVideoPlayer, type VideoPlayer, type VideoSource } from 'expo-video';
+
+import { playerControls } from '@/components/player/playerControls';
+import {
+  capHeightFor,
+  ensureBandwidthEstimate,
+  getBandwidthEstimate,
+  isHlsUrl,
+  noteSlowPlayback,
+  qualityName,
+  sizeForHeight,
+} from '@/services/player/adaptiveBitrateService';
+import { applyLiveFormat } from '@/services/playback';
+import { getDeviceSettings, useDeviceSettings } from '@/storage/deviceSettings';
 
 /**
  * Construit la source vidéo. HLS est déclaré explicitement pour les .m3u8 ;
  * pour le reste (MPEG-TS, MP4, MKV…) ExoPlayer détecte le conteneur.
  */
 export function buildVideoSource(uri: string, title?: string): VideoSource {
-  const isHls = /\.m3u8(\?|$)/i.test(uri);
   return {
     uri,
-    contentType: isHls ? 'hls' : 'auto',
+    contentType: isHlsUrl(uri) ? 'hls' : 'auto',
     metadata: title ? { title } : undefined,
   };
 }
@@ -19,34 +32,166 @@ const seekTo = (player: VideoPlayer, seconds: number) => {
   player.currentTime = seconds;
 };
 
+/** Démarrage plus long : la qualité est abaissée d'un palier. */
+const START_TIMEOUT_MS = 3000;
+/** Plus de 2 coupures (mise en mémoire tampon) en 30 s : palier inférieur. */
+const STALL_WINDOW_MS = 30_000;
+const MAX_STALLS = 2;
+
+/** Message discret affiché par le lecteur (`id` change à chaque nouveau message). */
+export interface PlayerNotice {
+  id: number;
+  text: string;
+}
+
+/** Hauteurs distinctes des variantes lisibles, de la meilleure à la plus faible. */
+function variantHeights(player: VideoPlayer): number[] {
+  const heights = player.availableVideoTracks
+    .filter((t) => t.isSupported !== false && t.size?.height > 0)
+    .map((t) => t.size.height);
+  return [...new Set(heights)].sort((a, b) => b - a);
+}
+
 /**
  * Lecteur unique réutilisé pour toutes les chaînes : changer d'URL remplace la
  * source sans recréer le lecteur natif (zapping rapide, aperçu -> plein écran
  * sans coupure). `startAt` (secondes) reprend la lecture à une position donnée.
+ *
+ * `adaptive` : qualité adaptée au débit (voir `adaptiveBitrateService`) :
+ * - Auto : HLS (.m3u8) privilégié pour le direct Xtream, repli sur l'URL
+ *   d'origine si le serveur le refuse ; plafond initial selon le débit mesuré ;
+ * - anti-buffering : démarrage > 3 s ou > 2 coupures en 30 s → variante
+ *   inférieure (position conservée) et message « Connexion lente détectée ».
  */
-export function useStreamPlayer(uri: string | null | undefined, title?: string, startAt = 0) {
+export function useStreamPlayer(
+  uri: string | null | undefined,
+  title?: string,
+  startAt = 0,
+  { adaptive = false }: { adaptive?: boolean } = {},
+) {
   const player = useVideoPlayer(null, (p) => {
     p.timeUpdateEventInterval = 1;
   });
+  const settings = useDeviceSettings();
+  const [notice, setNotice] = useState<PlayerNotice | null>(null);
+  const session = useRef({
+    /** URL demandée et URL réellement lue (HLS privilégié). */
+    original: '',
+    url: '',
+    /** URL dont la variante HLS a échoué : lues telles quelles. */
+    hlsRefused: new Set<string>(),
+    started: false,
+    stalls: [] as number[],
+    cap: null as number | null,
+    minimumNoticeShown: false,
+    startTimer: null as ReturnType<typeof setTimeout> | null,
+    token: 0,
+  });
+
+  const notify = (text: string) => setNotice((n) => ({ id: (n?.id ?? 0) + 1, text }));
+
+  const clearStartTimer = () => {
+    const s = session.current;
+    if (s.startTimer) clearTimeout(s.startTimer);
+    s.startTimer = null;
+  };
+
+  /** Palier inférieur disponible (4K → 1080p → 720p → SD), position conservée. */
+  const downgrade = () => {
+    const s = session.current;
+    if (!adaptive || getDeviceSettings().videoQuality !== 'auto') return;
+    const heights = variantHeights(player);
+    // Flux à qualité unique : rien à abaisser.
+    if (heights.length < 2) return;
+    const current = Math.min(player.videoTrack?.size?.height || Infinity, s.cap ?? Infinity, heights[0]);
+    const next = heights.find((h) => h < current);
+    if (next === undefined) {
+      if (!s.minimumNoticeShown) notify('Connexion lente détectée : qualité déjà au minimum');
+      s.minimumNoticeShown = true;
+      return;
+    }
+    const position = player.currentTime;
+    s.cap = next;
+    playerControls.setMaxResolution(player, sizeForHeight(next));
+    if (position > 0 && Math.abs(player.currentTime - position) > 3) playerControls.seekTo(player, position);
+    noteSlowPlayback(next);
+    notify(`Connexion lente détectée : passage en ${qualityName(next)}`);
+  };
 
   const load = useCallback(() => {
+    const s = session.current;
+    const token = ++s.token;
+    clearStartTimer();
     if (!uri) {
       player.pause();
       void player.replaceAsync(null);
       return;
     }
-    void player
-      .replaceAsync(buildVideoSource(uri, title))
-      .then(() => {
-        if (startAt > 0) seekTo(player, startAt);
-        player.play();
-      })
-      .catch((error: unknown) => console.warn('[player] chargement impossible', error));
-    // Le titre et la position de départ ne justifient pas de recharger le flux.
+    const prefs = getDeviceSettings();
+    const preferHls = adaptive && prefs.videoQuality === 'auto' && prefs.liveFormat === 'auto' && !s.hlsRefused.has(uri);
+    const url = preferHls ? applyLiveFormat(uri, 'm3u8') : uri;
+    Object.assign(s, { original: uri, url, started: false, stalls: [], minimumNoticeShown: false });
+
+    void (async () => {
+      if (adaptive) {
+        // Mesure AVANT la lecture (une seule connexion au serveur IPTV à la fois).
+        const measure = prefs.videoQuality === 'auto' && !prefs.dataSaver && isHlsUrl(url);
+        const estimate = measure ? await ensureBandwidthEstimate(url) : getBandwidthEstimate();
+        if (token !== s.token) return;
+        s.cap = capHeightFor(prefs.videoQuality, estimate?.connection ?? null, prefs.dataSaver);
+        playerControls.setMaxResolution(player, sizeForHeight(s.cap));
+      }
+      await player.replaceAsync(buildVideoSource(url, title));
+      if (token !== s.token) return;
+      if (startAt > 0) seekTo(player, startAt);
+      player.play();
+      if (adaptive) {
+        s.startTimer = setTimeout(() => {
+          s.startTimer = null;
+          if (!s.started && token === s.token) downgrade();
+        }, START_TIMEOUT_MS);
+      }
+    })().catch((error: unknown) => console.warn('[player] chargement impossible', error));
+    // Le titre, la position de départ et les réglages ne justifient pas de recharger le flux.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [player, uri]);
 
   useEffect(load, [load]);
+  useEffect(() => clearStartTimer, []);
 
-  return { player, reload: load };
+  // Qualité ou économie de données changées (Paramètres, panneau du lecteur) : plafond réappliqué.
+  useEffect(() => {
+    if (!adaptive) return;
+    const s = session.current;
+    s.cap = capHeightFor(settings.videoQuality, getBandwidthEstimate()?.connection ?? null, settings.dataSaver);
+    playerControls.setMaxResolution(player, sizeForHeight(s.cap));
+  }, [adaptive, player, settings.videoQuality, settings.dataSaver]);
+
+  useEventListener(player, 'statusChange', ({ status }) => {
+    const s = session.current;
+    if (status === 'readyToPlay') {
+      if (!s.started) {
+        s.started = true;
+        clearStartTimer();
+      }
+      return;
+    }
+    if (status === 'loading' && s.started) {
+      // Mise en mémoire tampon en cours de lecture = coupure.
+      const now = Date.now();
+      s.stalls = [...s.stalls.filter((t) => now - t < STALL_WINDOW_MS), now];
+      if (s.stalls.length > MAX_STALLS) {
+        s.stalls = [];
+        downgrade();
+      }
+      return;
+    }
+    if (status === 'error' && s.url !== s.original) {
+      // Le serveur refuse le HLS : retour au format de la playlist.
+      s.hlsRefused.add(s.original);
+      load();
+    }
+  });
+
+  return { player, reload: load, notice };
 }

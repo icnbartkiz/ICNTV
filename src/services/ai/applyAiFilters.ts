@@ -32,7 +32,19 @@ export interface AiResults {
   actorNotFound?: boolean;
   /** Titres du catalogue confirmés par TMDB (mots-clés / genres). */
   tmdbConfirmed?: number;
+  /** Croisement TMDB : utilisé, ou raison pour laquelle il ne l'a pas été. */
+  tmdb?: TmdbStatus;
 }
+
+/**
+ * - `keywords` : liste exacte d'œuvres TMDB pour les mots-clés thématiques ;
+ * - `genres` : confirmation par genre seulement ;
+ * - `no-key` : pas de clé TMDB, filtrage local uniquement ;
+ * - `unknown-keywords` : mots-clés inconnus de TMDB ;
+ * - `unavailable` : TMDB injoignable ;
+ * - `skipped` : pas nécessaire (direct, aucun thème ni genre).
+ */
+export type TmdbStatus = 'keywords' | 'genres' | 'no-key' | 'unknown-keywords' | 'unavailable' | 'skipped';
 
 const MEDIA_LIMIT = 40;
 const LIVE_LIMIT = 40;
@@ -79,24 +91,41 @@ type TmdbKind = 'movie' | 'tv';
  * `/discover/movie|tv` (mots-clés en OU, genres demandés en ET, plus une
  * passe mots-clés seuls), et croise les titres FR + VO avec le catalogue.
  */
-async function crossWithTmdb(catalog: DiscoveryCatalog, f: AiFilters): Promise<Map<string, TmdbEvidence>> {
+interface TmdbCross {
+  evidence: Map<string, TmdbEvidence>;
+  status: TmdbStatus;
+}
+
+async function crossWithTmdb(catalog: DiscoveryCatalog, f: AiFilters): Promise<TmdbCross> {
   const evidence = new Map<string, TmdbEvidence>();
-  if (f.contentType === 'live') return evidence;
+  if (f.contentType === 'live') return { evidence, status: 'skipped' };
   const wantsKeywords = f.tmdbKeywordQueries.length > 0;
-  if (!wantsKeywords && f.includeGenres.length === 0) return evidence;
-  if (!(await hasTmdbKey())) return evidence;
+  if (!wantsKeywords && f.includeGenres.length === 0) return { evidence, status: 'skipped' };
+  if (!(await hasTmdbKey())) return { evidence, status: 'no-key' };
+  let failures = 0;
 
   const keywordIds = wantsKeywords
     ? [
         ...new Set(
-          (await Promise.all(f.tmdbKeywordQueries.map((q) => searchTmdbKeywords(q, 2).catch(() => []))))
+          (
+            await Promise.all(
+              f.tmdbKeywordQueries.map((q) =>
+                searchTmdbKeywords(q, 2).catch(() => {
+                  failures++;
+                  return [];
+                }),
+              ),
+            )
+          )
             .flat()
             .map((k) => k.id),
         ),
       ].slice(0, 6)
     : [];
   // Mots-clés demandés mais inconnus de TMDB : le croisement par genre seul serait hors-sujet.
-  if (wantsKeywords && keywordIds.length === 0) return evidence;
+  if (wantsKeywords && keywordIds.length === 0) {
+    return { evidence, status: failures === f.tmdbKeywordQueries.length ? 'unavailable' : 'unknown-keywords' };
+  }
 
   const kinds: TmdbKind[] = f.contentType === 'movie' ? ['movie'] : f.contentType === 'series' ? ['tv'] : ['movie', 'tv'];
   const jobs: Promise<{ list: TmdbListItem[]; keyword: boolean }>[] = [];
@@ -104,7 +133,10 @@ async function crossWithTmdb(catalog: DiscoveryCatalog, f: AiFilters): Promise<M
     jobs.push(
       discoverTmdb(kind, params)
         .then((list) => ({ list, keyword }))
-        .catch(() => ({ list: [], keyword })),
+        .catch(() => {
+          failures++;
+          return { list: [] as TmdbListItem[], keyword };
+        }),
     );
 
   for (const kind of kinds) {
@@ -122,7 +154,9 @@ async function crossWithTmdb(catalog: DiscoveryCatalog, f: AiFilters): Promise<M
     }
   }
 
-  for (const { list, keyword } of await Promise.all(jobs)) {
+  const results = await Promise.all(jobs);
+  if (failures === jobs.length) return { evidence, status: 'unavailable' };
+  for (const { list, keyword } of results) {
     for (const [key, t] of matchTmdbInCatalog(catalog, list)) {
       const genres = genresFromTmdbIds(t.genre_ids);
       const prev = evidence.get(key);
@@ -134,7 +168,7 @@ async function crossWithTmdb(catalog: DiscoveryCatalog, f: AiFilters): Promise<M
       }
     }
   }
-  return evidence;
+  return { evidence, status: keywordIds.length ? 'keywords' : 'genres' };
 }
 
 // --- Matching des mots-clés ------------------------------------------------------------
@@ -178,6 +212,8 @@ function filterMedia(
   f: AiFilters,
   actorKeys: Set<string> | null,
   tmdb: Map<string, TmdbEvidence>,
+  /** TMDB a fourni la liste exacte des œuvres du thème : les indices faibles ne suffisent plus. */
+  tmdbAuthoritative: boolean,
 ): DiscoveryItem[] {
   if (f.contentType === 'live') return [];
   const titleTokens = f.titleKeywords.flatMap(queryTokens);
@@ -223,16 +259,15 @@ function filterMedia(
     // 5. Thèmes : CHACUN doit être retrouvé (mots-clés, genre équivalent ou mots-clés TMDB).
     let themeMissing = false;
     for (const theme of themes) {
-      const termScore = Math.min(
-        30,
-        countTerms(title, theme.terms) * 8 +
-          countTerms(category, theme.terms) * 5 +
-          countTerms(genresOnly, theme.terms) * 5 +
-          countTerms(overview, theme.terms) * 3,
-      );
+      const strongHits =
+        countTerms(title, theme.terms) * 8 + countTerms(category, theme.terms) * 5 + countTerms(genresOnly, theme.terms) * 5;
+      const overviewHits = countTerms(overview, theme.terms);
+      const termScore = Math.min(30, strongHits + overviewHits * 3);
       const byGenre = !!theme.genre && (matchesGenre(genreText, theme.genre) || !!evidence?.genres.has(theme.genre));
       const byTmdb = !!evidence?.keyword;
-      if (termScore === 0 && !byGenre && !byTmdb) {
+      // Avec la liste TMDB, un seul mot isolé dans le synopsis (« dieu », « guerre »…) ne suffit pas.
+      const localOk = tmdbAuthoritative ? strongHits > 0 || overviewHits >= 2 : termScore > 0;
+      if (!localOk && !byGenre && !byTmdb) {
         themeMissing = true;
         break;
       }
@@ -315,11 +350,12 @@ export async function applyAiFilters(
   schedules: LiveSchedules | null,
   f: AiFilters,
 ): Promise<AiResults> {
-  const [actorKeys, tmdb] = await Promise.all([
+  const [actorKeys, cross] = await Promise.all([
     f.actorName && f.contentType !== 'live' ? resolveActorKeys(catalog, f.actorName) : Promise.resolve(null),
-    crossWithTmdb(catalog, f).catch(() => new Map<string, TmdbEvidence>()),
+    crossWithTmdb(catalog, f).catch((): TmdbCross => ({ evidence: new Map(), status: 'unavailable' })),
   ]);
-  const media = filterMedia(catalog, f, actorKeys, tmdb);
+  const tmdb = cross.evidence;
+  const media = filterMedia(catalog, f, actorKeys, tmdb, cross.status === 'keywords');
   const movies = media.filter((m) => m.kind === 'vod').slice(0, MEDIA_LIMIT);
   const series = media.filter((m) => m.kind === 'series').slice(0, MEDIA_LIMIT);
   return {
@@ -328,5 +364,6 @@ export async function applyAiFilters(
     channels: filterLive(channels, schedules, f),
     actorNotFound: !!actorKeys && actorKeys.size === 0,
     tmdbConfirmed: [...movies, ...series].filter((m) => tmdb.has(m.key)).length,
+    tmdb: cross.status,
   };
 }

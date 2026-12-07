@@ -8,6 +8,8 @@ export type LiveFormatPreference = 'auto' | 'ts' | 'm3u8';
 export type PlayerPreference = 'internal' | 'external';
 /** Langue prioritaire des bandes-annonces TMDB (repli automatique sur l'anglais). */
 export type TrailerLanguage = 'fr' | 'en' | 'original';
+/** Qualité vidéo : Auto (adaptatif au débit) ou plafond fixe (4K, 1080p, 720p, SD). */
+export type VideoQualityPreference = 'auto' | '2160' | '1080' | '720' | 'sd';
 
 /** Réglages propres à l'appareil (TV / mobile), communs à tous les profils. */
 export interface DeviceSettings {
@@ -16,6 +18,9 @@ export interface DeviceSettings {
   /** Paquet Android du client VPN favori (ex. com.wireguard.android). */
   vpnPackage: string | null;
   trailerLanguage: TrailerLanguage;
+  videoQuality: VideoQualityPreference;
+  /** Économie de données / connexion faible : qualité plafonnée à SD. */
+  dataSaver: boolean;
 }
 
 export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
@@ -23,6 +28,8 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
   player: 'internal',
   vpnPackage: null,
   trailerLanguage: 'fr',
+  videoQuality: 'auto',
+  dataSaver: false,
 };
 
 let current: DeviceSettings = DEFAULT_DEVICE_SETTINGS;

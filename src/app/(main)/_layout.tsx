@@ -1,6 +1,7 @@
 import { Stack } from 'expo-router';
 
 import { useProfiles } from '@/context/ProfileContext';
+import { useCastReceiver } from '@/hooks/useCastReceiver';
 import { colors } from '@/theme';
 
 /**
@@ -11,6 +12,8 @@ import { colors } from '@/theme';
  */
 export default function MainLayout() {
   const { activeProfile } = useProfiles();
+  // Android TV : lecture envoyée depuis un téléphone du foyer (📡 Caster).
+  useCastReceiver();
   if (!activeProfile) return null;
 
   return (

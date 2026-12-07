@@ -1,6 +1,13 @@
 import { StyleSheet, Text, View } from 'react-native';
 
 import { SegmentedTabs } from '@/components/SegmentedTabs';
+import { ToggleRow } from '@/components/ToggleRow';
+import {
+  describeEstimate,
+  QUALITY_LABELS,
+  QUALITY_PREFERENCES,
+  useBandwidthEstimate,
+} from '@/services/player/adaptiveBitrateService';
 import { canUseExternalPlayer, LIVE_FORMAT_LABELS } from '@/services/playback';
 import {
   updateDeviceSettings,
@@ -8,11 +15,12 @@ import {
   type LiveFormatPreference,
   type PlayerPreference,
   type TrailerLanguage,
+  type VideoQualityPreference,
 } from '@/storage/deviceSettings';
 import { colors } from '@/theme';
 
 const FORMAT_HELP: Record<LiveFormatPreference, string> = {
-  auto: 'Utilise le format défini dans chaque playlist Xtream (MPEG-TS par défaut).',
+  auto: 'Format de chaque playlist Xtream (MPEG-TS par défaut) ; en qualité Auto, HLS (.m3u8) est essayé d’abord, avec retour automatique au format de la playlist s’il échoue.',
   ts: 'MPEG-TS : le plus compatible et le plus réactif au zapping.',
   m3u8: 'HLS : utile si le serveur coupe les flux .ts ou derrière certains VPN / proxys.',
 };
@@ -26,10 +34,30 @@ const TRAILER_HELP: Record<TrailerLanguage, string> = {
 /** Paramètres › Lecture & Formats (réglages de l'appareil, tous profils). */
 export function PlaybackSection() {
   const settings = useDeviceSettings();
+  const estimate = useBandwidthEstimate();
 
   return (
     <View style={styles.root}>
       <Text style={styles.section}>Lecture & Formats</Text>
+
+      <Text style={styles.label}>Qualité vidéo</Text>
+      <SegmentedTabs<VideoQualityPreference>
+        value={settings.videoQuality}
+        onChange={(videoQuality) => void updateDeviceSettings({ videoQuality })}
+        options={QUALITY_PREFERENCES.map((value) => ({ value, label: QUALITY_LABELS[value] }))}
+      />
+      <Text style={styles.help}>
+        {settings.videoQuality === 'auto'
+          ? 'Auto : le débit est mesuré au lancement (HLS privilégié en direct) ; en cas de coupures, la qualité baisse d’un cran sans perdre la position.'
+          : 'Plafond fixe pour les flux adaptatifs (HLS) ; les flux à qualité unique ne changent pas.'}{' '}
+        Débit actuel : {describeEstimate(estimate)}.
+      </Text>
+      <ToggleRow
+        label="🍃 Économie de données / Connexion faible"
+        description="Limite la qualité à SD (480p) : moins de données mobiles, moins de coupures."
+        value={settings.dataSaver}
+        onChange={(dataSaver) => void updateDeviceSettings({ dataSaver })}
+      />
 
       <Text style={styles.label}>Format de flux Live TV</Text>
       <SegmentedTabs<LiveFormatPreference>
@@ -70,7 +98,7 @@ export function PlaybackSection() {
           ? 'Le lecteur externe est disponible sur Android uniquement.'
           : settings.player === 'external'
             ? 'Les chaînes, films et épisodes s’ouvrent dans le lecteur vidéo installé (Android propose le choix de l’application). Le bouton « ↗ Lecteur externe » reste aussi disponible dans le lecteur intégré.'
-            : 'Lecture dans ICNTV. Depuis le lecteur, « ↗ Lecteur externe » ouvre le flux en cours dans VLC ou MX Player, et « 📡 » change le format live.'}
+            : 'Lecture dans ICNTV. Depuis le lecteur, « ↗ Lecteur externe » ouvre le flux en cours dans VLC ou MX Player, et « 🎛️ Pistes & Qualité » change pistes, qualité et format live.'}
       </Text>
     </View>
   );

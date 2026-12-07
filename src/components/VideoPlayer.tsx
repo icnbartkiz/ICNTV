@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -16,43 +16,29 @@ import {
 import { useEvent } from 'expo';
 import * as Brightness from 'expo-brightness';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import {
-  VideoView,
-  type AudioTrack,
-  type SubtitleTrack,
-  type VideoPlayer as ExpoVideoPlayer,
-} from 'expo-video';
+import { VideoView, type VideoPlayer as ExpoVideoPlayer } from 'expo-video';
 
 import { Focusable } from './Focusable';
 import { EpgProgressBar, formatRange } from './epg/EpgViews';
+import { SeekBar } from './player/SeekBar';
+import { TracksPanel } from './player/TracksPanel';
+import { formatClock, playerControls } from './player/playerControls';
 import { useDeviceType } from '@/hooks/useDeviceType';
-import { LIVE_FORMAT_LABELS } from '@/services/playback';
-import { updateDeviceSettings, useDeviceSettings, type LiveFormatPreference } from '@/storage/deviceSettings';
+import { onCastIncoming } from '@/services/cast/castService';
+import type { PlayerNotice } from '@/hooks/useStreamPlayer';
 import { colors } from '@/theme';
 import type { EpgProgramme } from '@/types/models';
 
 const OVERLAY_TIMEOUT_MS = 4000;
+/** Double-tap (mobile) et flèches quand l'overlay est masqué (TV). */
 const SEEK_STEP_S = 10;
+/** Boutons rapides autour de Lecture / Pause (et touches ⏪ ⏩ de la télécommande). */
+const QUICK_BACK_S = 15;
+const QUICK_FORWARD_S = 30;
 const DOUBLE_TAP_MS = 280;
 
 /** Plein écran : couvre tout le parent (absoluteFillObject n'existe plus en RN 0.88). */
 const FILL = { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 } as const;
-
-/**
- * Le lecteur natif se pilote par affectation de propriétés. Ces helpers isolent
- * ces mutations, toujours déclenchées par une action utilisateur (jamais au rendu).
- */
-const playerControls = {
-  setAudioTrack: (p: ExpoVideoPlayer, track: AudioTrack) => {
-    p.audioTrack = track;
-  },
-  setSubtitleTrack: (p: ExpoVideoPlayer, track: SubtitleTrack | null) => {
-    p.subtitleTrack = track;
-  },
-  setVolume: (p: ExpoVideoPlayer, volume: number) => {
-    p.volume = volume;
-  },
-};
 
 export type AspectRatioMode = 'fit' | 'fill' | '16:9';
 const RATIO_LABELS: Record<AspectRatioMode, string> = { fit: 'Ajuster', fill: 'Remplir', '16:9': '16:9' };
@@ -71,6 +57,10 @@ export interface VideoPlayerProps {
   onRetry?: () => void;
   /** Ouvre le flux courant dans un lecteur externe (VLC, MX Player…). */
   onOpenExternal?: () => void;
+  /** Mobile : bouton Cast (TV ICNTV du foyer, Chromecast / DLNA, partage). */
+  onCast?: () => void;
+  /** Message discret du lecteur (ex. « Connexion lente détectée : passage en 720p »). */
+  notice?: PlayerNotice | null;
   /** Style du conteneur en mode aperçu. */
   style?: StyleProp<ViewStyle>;
 }
@@ -82,6 +72,22 @@ export interface VideoPlayerProps {
  */
 export function VideoPlayer(props: VideoPlayerProps) {
   const { player, fullscreen, onRequestFullscreen, onExitFullscreen, style } = props;
+  // Retour (télécommande / Android) : ferme d'abord un panneau ouvert, puis le lecteur.
+  const backRef = useRef<(() => boolean) | null>(null);
+
+  // Lecture castée depuis un téléphone (TV) : pause et sortie du plein écran.
+  const exitRef = useRef(onExitFullscreen);
+  useEffect(() => {
+    exitRef.current = fullscreen ? onExitFullscreen : undefined;
+  });
+  useEffect(
+    () =>
+      onCastIncoming(() => {
+        player.pause();
+        exitRef.current?.();
+      }),
+    [player],
+  );
 
   return (
     <>
@@ -101,12 +107,15 @@ export function VideoPlayer(props: VideoPlayerProps) {
       <Modal
         visible={fullscreen}
         animationType="fade"
-        onRequestClose={() => onExitFullscreen?.()}
+        onRequestClose={() => {
+          if (backRef.current?.()) return;
+          onExitFullscreen?.();
+        }}
         statusBarTranslucent
         navigationBarTranslucent
         supportedOrientations={['landscape', 'landscape-left', 'landscape-right', 'portrait']}
       >
-        {fullscreen ? <FullscreenPlayer {...props} /> : null}
+        {fullscreen ? <FullscreenPlayer {...props} backRef={backRef} /> : null}
       </Modal>
     </>
   );
@@ -150,7 +159,8 @@ function PlayerStatus({
 
 // --- Plein écran ---------------------------------------------------------------
 
-type Picker = 'audio' | 'subtitles' | 'ratio' | 'format' | null;
+/** `tracks` = panneau « Pistes & Qualité » ; `ratio` = choix du cadrage. */
+type Picker = 'tracks' | 'ratio' | null;
 
 function FullscreenPlayer({
   player,
@@ -161,7 +171,10 @@ function FullscreenPlayer({
   onZap,
   onRetry,
   onOpenExternal,
-}: VideoPlayerProps) {
+  onCast,
+  notice,
+  backRef,
+}: VideoPlayerProps & { backRef: RefObject<(() => boolean) | null> }) {
   const { isTV } = useDeviceType();
   const { width, height } = useWindowDimensions();
   const [overlayVisible, setOverlayVisible] = useState(true);
@@ -169,6 +182,18 @@ function FullscreenPlayer({
   const [picker, setPicker] = useState<Picker>(null);
   const [ratio, setRatio] = useState<AspectRatioMode>('fit');
   const [toast, setToast] = useState<string | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
+
+  useEffect(() => {
+    backRef.current = () => {
+      if (!picker) return false;
+      setPicker(null);
+      return true;
+    };
+    return () => {
+      backRef.current = null;
+    };
+  }, [backRef, picker]);
 
   const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
 
@@ -178,12 +203,12 @@ function FullscreenPlayer({
   };
   const flash = (message: string) => setToast(message);
 
-  // Masquage automatique après 4 s d'inactivité (sauf menu ouvert).
+  // Masquage automatique après 4 s d'inactivité (sauf menu ouvert ou déplacement dans la barre).
   useEffect(() => {
-    if (!overlayVisible || picker) return;
+    if (!overlayVisible || picker || scrubbing) return;
     const timer = setTimeout(() => setOverlayVisible(false), OVERLAY_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [overlayVisible, picker, activity]);
+  }, [overlayVisible, picker, scrubbing, activity]);
 
   useEffect(() => {
     if (!toast) return;
@@ -238,10 +263,10 @@ function FullscreenPlayer({
         zap(-1);
         return;
       case 'fastForward':
-        seek(SEEK_STEP_S);
+        seek(QUICK_FORWARD_S);
         return;
       case 'rewind':
-        seek(-SEEK_STEP_S);
+        seek(-QUICK_BACK_S);
         return;
     }
     if (overlayVisible) {
@@ -312,6 +337,8 @@ function FullscreenPlayer({
 
       <PlayerStatus player={player} onRetry={onRetry} />
 
+      {notice ? <NoticeToast key={notice.id} text={notice.text} /> : null}
+
       {toast ? (
         <View style={styles.toast} pointerEvents="none">
           <Text style={styles.toastText}>{toast}</Text>
@@ -325,15 +352,18 @@ function FullscreenPlayer({
           programme={programme}
           isLive={isLive}
           isPlaying={isPlaying}
+          isTV={isTV}
           picker={picker}
           ratio={ratio}
           onActivity={() => setActivity((a) => a + 1)}
+          onScrubbingChange={setScrubbing}
           onTogglePlay={togglePlay}
           onSeek={seek}
           onPicker={setPicker}
           onRatio={setRatio}
           onClose={() => onExitFullscreen?.()}
           onOpenExternal={onOpenExternal}
+          onCast={isTV ? undefined : onCast}
           showCloseButton={!isTV}
         />
       ) : null}
@@ -349,16 +379,19 @@ interface OverlayProps {
   programme?: EpgProgramme;
   isLive: boolean;
   isPlaying: boolean;
+  isTV: boolean;
   picker: Picker;
   ratio: AspectRatioMode;
   showCloseButton: boolean;
   onActivity: () => void;
+  onScrubbingChange: (active: boolean) => void;
   onTogglePlay: () => void;
   onSeek: (seconds: number) => void;
   onPicker: (picker: Picker) => void;
   onRatio: (ratio: AspectRatioMode) => void;
   onClose: () => void;
   onOpenExternal?: () => void;
+  onCast?: () => void;
 }
 
 function PlayerOverlay({
@@ -367,26 +400,20 @@ function PlayerOverlay({
   programme,
   isLive,
   isPlaying,
+  isTV,
   picker,
   ratio,
   showCloseButton,
   onActivity,
+  onScrubbingChange,
   onTogglePlay,
   onSeek,
   onPicker,
   onRatio,
   onClose,
   onOpenExternal,
+  onCast,
 }: OverlayProps) {
-  const settings = useDeviceSettings();
-  const { availableAudioTracks } = useEvent(player, 'availableAudioTracksChange', {
-    availableAudioTracks: player.availableAudioTracks,
-  });
-  const { audioTrack } = useEvent(player, 'audioTrackChange', { audioTrack: player.audioTrack });
-  const { availableSubtitleTracks } = useEvent(player, 'availableSubtitleTracksChange', {
-    availableSubtitleTracks: player.availableSubtitleTracks,
-  });
-  const { subtitleTrack } = useEvent(player, 'subtitleTrackChange', { subtitleTrack: player.subtitleTrack });
   const time = useEvent(player, 'timeUpdate', {
     currentTime: player.currentTime,
     currentLiveTimestamp: null,
@@ -399,43 +426,12 @@ function PlayerOverlay({
     fn();
   };
 
-  const trackLabel = (t: { label?: string; language?: string; name?: string }) =>
-    t.label || t.name || t.language?.toUpperCase() || 'Piste';
-
-  const options: { key: string; label: string; selected: boolean; onSelect: () => void }[] =
-    picker === 'audio'
-      ? availableAudioTracks.map((t, i) => ({
-          key: `a${i}`,
-          label: trackLabel(t),
-          selected: audioTrack?.label === t.label && audioTrack?.language === t.language,
-          onSelect: () => playerControls.setAudioTrack(player, t),
-        }))
-      : picker === 'subtitles'
-        ? [
-            { key: 'off', label: 'Désactivés', selected: !subtitleTrack, onSelect: () => playerControls.setSubtitleTrack(player, null) },
-            ...availableSubtitleTracks.map((t, i) => ({
-              key: `s${i}`,
-              label: trackLabel(t),
-              selected: subtitleTrack?.label === t.label && subtitleTrack?.language === t.language,
-              onSelect: () => playerControls.setSubtitleTrack(player, t),
-            })),
-          ]
-        : picker === 'ratio'
-          ? (Object.keys(RATIO_LABELS) as AspectRatioMode[]).map((r) => ({
-              key: r,
-              label: RATIO_LABELS[r],
-              selected: ratio === r,
-              onSelect: () => onRatio(r),
-            }))
-          : picker === 'format'
-            ? // Format live : changer de format recharge le flux (URL recalculée).
-              (Object.keys(LIVE_FORMAT_LABELS) as LiveFormatPreference[]).map((f) => ({
-                key: f,
-                label: LIVE_FORMAT_LABELS[f],
-                selected: settings.liveFormat === f,
-                onSelect: () => void updateDeviceSettings({ liveFormat: f }),
-              }))
-            : [];
+  const ratioOptions = (Object.keys(RATIO_LABELS) as AspectRatioMode[]).map((r) => ({
+    key: r,
+    label: RATIO_LABELS[r],
+    selected: ratio === r,
+    onSelect: () => onRatio(r),
+  }));
 
   const duration = player.duration;
 
@@ -453,6 +449,11 @@ function PlayerOverlay({
             </Text>
           ) : null}
         </View>
+        {onCast ? (
+          <Focusable onPress={act(onCast)} style={styles.iconButton} accessibilityLabel="Caster : envoyer vers une TV">
+            <Text style={styles.iconText}>📡</Text>
+          </Focusable>
+        ) : null}
         {showCloseButton ? (
           <Focusable onPress={onClose} style={styles.iconButton} accessibilityLabel="Fermer le lecteur">
             <Text style={styles.iconText}>✕</Text>
@@ -460,56 +461,59 @@ function PlayerOverlay({
         ) : null}
       </View>
 
-      <View style={styles.bottomBar}>
+      {/* Panneau ouvert : la barre du bas est masquée (le focus TV reste dans le panneau). */}
+      <View style={[styles.bottomBar, picker === 'tracks' && styles.hidden]}>
         {isLive && programme ? <EpgProgressBar programme={programme} height={5} /> : null}
         {!isLive && duration > 0 ? (
           <View style={styles.timeline}>
             <Text style={styles.time}>{formatClock(time.currentTime)}</Text>
-            <View style={styles.timelineTrack}>
-              <View style={[styles.timelineFill, { width: `${Math.min(100, (time.currentTime / duration) * 100)}%` }]} />
-            </View>
+            <SeekBar
+              player={player}
+              currentTime={time.currentTime}
+              duration={duration}
+              bufferedPosition={time.bufferedPosition}
+              isTV={isTV}
+              onScrubbingChange={onScrubbingChange}
+              onActivity={onActivity}
+            />
             <Text style={styles.time}>{formatClock(duration)}</Text>
           </View>
         ) : null}
 
         <View style={styles.controls}>
           {!isLive ? (
-            <ControlButton label="⏪ 10 s" onPress={act(() => onSeek(-SEEK_STEP_S))} />
+            <ControlButton
+              label={`↺ -${QUICK_BACK_S}s`}
+              accessibilityLabel={`Reculer de ${QUICK_BACK_S} secondes`}
+              onPress={act(() => onSeek(-QUICK_BACK_S))}
+            />
           ) : null}
           <ControlButton
             label={isPlaying ? '⏸ Pause' : '▶ Lecture'}
             onPress={act(onTogglePlay)}
             hasTVPreferredFocus={!picker}
+            primary
           />
-          {!isLive ? <ControlButton label="10 s ⏩" onPress={act(() => onSeek(SEEK_STEP_S))} /> : null}
-          <ControlButton
-            label={`🔊 Audio${availableAudioTracks.length > 1 ? ` (${availableAudioTracks.length})` : ''}`}
-            onPress={act(() => onPicker(picker === 'audio' ? null : 'audio'))}
-            disabled={availableAudioTracks.length === 0}
-          />
-          <ControlButton
-            label="💬 Sous-titres"
-            onPress={act(() => onPicker(picker === 'subtitles' ? null : 'subtitles'))}
-            disabled={availableSubtitleTracks.length === 0}
-          />
+          {!isLive ? (
+            <ControlButton
+              label={`+${QUICK_FORWARD_S}s ↻`}
+              accessibilityLabel={`Avancer de ${QUICK_FORWARD_S} secondes`}
+              onPress={act(() => onSeek(QUICK_FORWARD_S))}
+            />
+          ) : null}
+          <ControlButton label="🎛️ Pistes & Qualité" onPress={act(() => onPicker('tracks'))} />
           <ControlButton
             label={`▭ ${RATIO_LABELS[ratio]}`}
             onPress={act(() => onPicker(picker === 'ratio' ? null : 'ratio'))}
           />
-          {isLive ? (
-            <ControlButton
-              label={`📡 ${settings.liveFormat === 'auto' ? 'Format auto' : LIVE_FORMAT_LABELS[settings.liveFormat]}`}
-              onPress={act(() => onPicker(picker === 'format' ? null : 'format'))}
-            />
-          ) : null}
           {onOpenExternal ? (
             <ControlButton label="↗ Lecteur externe" onPress={act(onOpenExternal)} />
           ) : null}
         </View>
 
-        {picker ? (
+        {picker === 'ratio' ? (
           <View style={styles.picker}>
-            {options.map((o, index) => (
+            {ratioOptions.map((o, index) => (
               <ControlButton
                 key={o.key}
                 label={`${o.selected ? '✓ ' : ''}${o.label}`}
@@ -524,6 +528,25 @@ function PlayerOverlay({
           </View>
         ) : null}
       </View>
+
+      {picker === 'tracks' ? (
+        <TracksPanel player={player} isLive={isLive} isTV={isTV} onClose={() => onPicker(null)} onActivity={onActivity} />
+      ) : null}
+    </View>
+  );
+}
+
+/** Message discret (3 s) en haut de l'écran, au-dessus de l'overlay. */
+function NoticeToast({ text }: { text: string }) {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(false), 3500);
+    return () => clearTimeout(timer);
+  }, []);
+  if (!visible) return null;
+  return (
+    <View style={styles.notice} pointerEvents="none" accessibilityLiveRegion="polite">
+      <Text style={styles.noticeText}>{text}</Text>
     </View>
   );
 }
@@ -533,33 +556,30 @@ function ControlButton({
   onPress,
   disabled,
   active,
+  primary,
   hasTVPreferredFocus,
+  accessibilityLabel,
 }: {
   label: string;
   onPress: () => void;
   disabled?: boolean;
   active?: boolean;
+  /** Bouton principal (Lecture / Pause) mis en avant. */
+  primary?: boolean;
   hasTVPreferredFocus?: boolean;
+  accessibilityLabel?: string;
 }) {
   return (
     <Focusable
       onPress={onPress}
       disabled={disabled}
       hasTVPreferredFocus={hasTVPreferredFocus}
-      accessibilityLabel={label}
-      style={[styles.pill, active && styles.pillActive]}
+      accessibilityLabel={accessibilityLabel ?? label}
+      style={[styles.pill, (active || primary) && styles.pillActive]}
     >
       <Text style={styles.pillText}>{label}</Text>
     </Focusable>
   );
-}
-
-function formatClock(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(totalSeconds));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = String(s % 60).padStart(2, '0');
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
 
 // --- Gestes tactiles (mobile) ----------------------------------------------------
@@ -715,6 +735,22 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 12,
   },
+  notice: {
+    position: 'absolute',
+    top: 96,
+    alignSelf: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    borderWidth: 1,
+    borderColor: 'rgba(167,139,250,0.55)',
+  },
+  noticeText: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '700',
+  },
   toastText: {
     color: colors.text,
     fontSize: 20,
@@ -758,16 +794,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
-  timelineTrack: {
-    flex: 1,
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    overflow: 'hidden',
-  },
-  timelineFill: {
-    height: '100%',
-    backgroundColor: colors.focus,
+  hidden: {
+    display: 'none',
   },
   time: {
     color: colors.text,

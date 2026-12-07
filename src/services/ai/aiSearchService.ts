@@ -93,7 +93,7 @@ Règles :
 - epgKeywords : mots précis à chercher dans le programme en cours des chaînes (ex. "Ligue 1", "rugby", "journal"), sinon [].
 - titleKeywords : mots d'un titre précis cité par l'utilisateur, sinon [].
 - explanation : une phrase courte en français décrivant ce que tu as compris.
-Ne réponds que par l'objet JSON.`;
+Format de sortie OBLIGATOIRE : un unique objet JSON valide conforme au schéma fourni, avec TOUS les champs (tableaux vides [] et null quand un critère est absent). Aucun texte avant ou après, aucun bloc markdown, aucun commentaire.`;
 
 const RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -233,7 +233,7 @@ export async function interpretQuery(query: string, signal?: AbortSignal): Promi
     } catch (error) {
       if (signal?.aborted) throw error;
       noteFailure(model, error);
-      lastError = error instanceof Error ? error.message : String(error);
+      lastError = `${model} : ${error instanceof Error ? error.message : String(error)}`;
       // Clé refusée : inutile d'essayer l'autre modèle.
       if (error instanceof NetworkError && error.code === 'auth') break;
     }

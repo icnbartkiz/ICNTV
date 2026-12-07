@@ -4,6 +4,7 @@ import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router
 import { Image } from 'expo-image';
 
 import { Button } from '@/components/Button';
+import { CastButton } from '@/components/cast/CastSheet';
 import { Focusable } from '@/components/Focusable';
 import { SegmentedTabs } from '@/components/SegmentedTabs';
 import { CastRow } from '@/components/media/CastRow';
@@ -15,6 +16,8 @@ import { useTrailer } from '@/hooks/useTrailer';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { useMediaGate } from '@/hooks/useMediaGate';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
+import type { CastTarget } from '@/services/cast/castService';
+import { resolveStreamUrl } from '@/services/catalog';
 import {
   enrichSeason,
   getSeriesDetails,
@@ -35,7 +38,7 @@ import {
 import { colors } from '@/theme';
 import type { CatalogItem } from '@/types/models';
 import { formatDuration } from '@/utils/mediaTitle';
-import { goBack, openPlayer } from '@/utils/navigation';
+import { goBack, openPlayer, type PlayerParams } from '@/utils/navigation';
 
 type Params = {
   playlistId: string;
@@ -133,8 +136,7 @@ export default function SeriesDetailScreen() {
     };
   }, [tmdbId, selectedSeason, enrichedSeasons]);
 
-  const playEpisode = (e: SeriesEpisode) =>
-    openPlayer({
+  const episodeParams = (e: SeriesEpisode): PlayerParams => ({
       playlistId: p.playlistId,
       kind: 'episode',
       itemId: e.id,
@@ -149,6 +151,20 @@ export default function SeriesDetailScreen() {
       tmdbId: details?.tmdbId ? String(details.tmdbId) : undefined,
       logo: details?.poster ?? p.logo,
     });
+  const playEpisode = (e: SeriesEpisode) => openPlayer(episodeParams(e));
+
+  /** Cast : épisode à reprendre (ou suivant) et sa position. */
+  const castTarget = async (): Promise<CastTarget> => {
+    if (!gate.playlist || !nextUp) throw new Error('Aucun épisode disponible.');
+    const e = nextUp.episode;
+    const params = episodeParams(e);
+    return {
+      url: await resolveStreamUrl(gate.playlist, 'episode', e.id, e.extension),
+      title: params.title,
+      params,
+      positionSeconds: nextUp.resume ? resumePosition(episodeProgress(e)) : 0,
+    };
+  };
 
   const openPerson = (person: PersonRef) =>
     router.push({
@@ -188,6 +204,7 @@ export default function SeriesDetailScreen() {
                   hasTVPreferredFocus
                 />
               ) : null}
+              {nextUp ? <CastButton getTarget={castTarget} /> : null}
               {trailerInfo.youtubeId ? (
                 <Button
                   label={trailerInfo.label}

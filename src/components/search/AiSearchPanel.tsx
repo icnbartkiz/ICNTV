@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { LinearGradient } from 'expo-linear-gradient';
+
 import { Focusable } from '@/components/Focusable';
 import { LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
@@ -60,6 +62,26 @@ interface AiSearchPanelProps {
   isTV: boolean;
 }
 
+/** Diagnostic du croisement TMDB (liste exacte des œuvres d'un thème). */
+function tmdbLine(r: AiResults): string | null {
+  const n = r.tmdbConfirmed ?? 0;
+  const confirmed = `${n} titre${n > 1 ? 's' : ''} confirmé${n > 1 ? 's' : ''}`;
+  switch (r.tmdb) {
+    case 'keywords':
+      return `🔗 TMDB : liste des œuvres du thème croisée avec vos playlists · ${confirmed}`;
+    case 'genres':
+      return n ? `🔗 TMDB : ${confirmed} par genre` : null;
+    case 'no-key':
+      return 'ℹ️ TMDB non configuré : correspondance sur titres, catégories et synopsis uniquement.';
+    case 'unknown-keywords':
+      return 'ℹ️ Thème inconnu de TMDB : correspondance sur titres, catégories et synopsis uniquement.';
+    case 'unavailable':
+      return '⚠️ TMDB injoignable : correspondance locale uniquement.';
+    default:
+      return null;
+  }
+}
+
 /** Bandeau de diagnostic : appel en cours, mode utilisé, raison d'un repli, nombre de titres. */
 function statusBanner(status: AiStatus, total: number | null, applying: boolean): { text: string; tone: 'info' | 'ok' | 'warn' } | null {
   if (status.phase === 'idle') return status.message ? { text: `ℹ️ ${status.message}`, tone: 'warn' } : null;
@@ -72,8 +94,8 @@ function statusBanner(status: AiStatus, total: number | null, applying: boolean)
   const count = applying || total === null ? 'filtrage en cours…' : `${total} titre${total > 1 ? 's' : ''} filtré${total > 1 ? 's' : ''}`;
   const time = `${(status.durationMs / 1000).toFixed(1)} s`;
   return status.source === 'gemini'
-    ? { text: `✨ Mode : Gemini IA (${status.model ?? 'modèle inconnu'}, ${time}) · ${count}`, tone: 'ok' }
-    : { text: `🧠 Mode : Analyse locale (raison : ${status.reason ?? 'inconnue'}) · ${count}`, tone: 'warn' };
+    ? { text: `✨ Traité par Gemini IA (${status.model ?? 'modèle inconnu'}, ${time}) · ${count}`, tone: 'ok' }
+    : { text: `🧠 Traité par le moteur local · repli : ${status.reason ?? 'raison inconnue'} · ${count}`, tone: 'warn' };
 }
 
 /**
@@ -314,12 +336,8 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
                       <Text style={styles.muted}>Retirez une puce ci-dessus pour élargir la recherche.</Text>
                     ) : null}
                   </View>
-                ) : results.tmdbConfirmed ? (
-                  <Text style={styles.muted}>
-                    🔗 {results.tmdbConfirmed} titre{results.tmdbConfirmed > 1 ? 's' : ''} confirmé
-                    {results.tmdbConfirmed > 1 ? 's' : ''} par TMDB
-                  </Text>
                 ) : null}
+                {tmdbLine(results) ? <Text style={styles.muted}>{tmdbLine(results)}</Text> : null}
 
                 {results.channels.length > 0 ? (
                   <Section title={`📺 Chaînes en direct (${results.channels.length})`}>
@@ -363,40 +381,56 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
 }
 
 /**
- * Bouton « Lancer la recherche IA ».
- * - TV : `Focusable` (halo de focus D-Pad).
- * - Mobile : l'ombre est portée par une vue externe opaque et arrondie
- *   (`elevation` Android, `shadow*` iOS) ; seul le `Pressable` interne coupe
- *   son contenu (`overflow: 'hidden'`, ripple compris). L'ombre épouse ainsi
- *   les coins arrondis, sans rectangle ni décalage.
+ * Bouton « Lancer la recherche IA » : dégradé violet, bordure lumineuse fine,
+ * coins de 14 px, indicateur de chargement intégré.
+ * - Mobile : AUCUNE ombre (`elevation` dessinait un rectangle sous les coins
+ *   arrondis sur Android) ; le conteneur arrondi coupe dégradé et ripple.
+ * - TV : `Focusable` dont le halo par défaut (ombre + elevation) est remplacé
+ *   par une bordure blanche nette, sans déformation au zoom.
  */
 function LaunchButton({ isTV, busy, onPress }: { isTV: boolean; busy: boolean; onPress: () => void }) {
-  const content = busy ? (
-    <ActivityIndicator color={colors.text} />
-  ) : (
-    <Text style={styles.launchText}>✨ Lancer la recherche IA</Text>
+  const content = (
+    <>
+      <LinearGradient
+        colors={LAUNCH_GRADIENT}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.launchGradient}
+        pointerEvents="none"
+      />
+      <View style={styles.launchContent}>
+        {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.launchIcon}>✨</Text>}
+        <Text style={styles.launchText} numberOfLines={1}>
+          {busy ? 'Analyse en cours…' : 'Recherche IA'}
+        </Text>
+      </View>
+    </>
   );
   if (isTV || Platform.isTV) {
     return (
       <Focusable
         onPress={onPress}
+        disabled={busy}
         focusScale={1.04}
         accessibilityLabel="Lancer la recherche IA"
-        style={[styles.action, styles.actionPrimary, styles.launch]}
+        accessibilityState={{ busy }}
+        style={[styles.launchBox, styles.launchTv]}
+        focusedStyle={styles.launchTvFocused}
       >
         {content}
       </Focusable>
     );
   }
   return (
-    <View style={styles.launchShadow}>
+    <View style={styles.launchBox}>
       <Pressable
         onPress={onPress}
+        disabled={busy}
         accessibilityRole="button"
         accessibilityLabel="Lancer la recherche IA"
-        accessibilityState={{ busy }}
-        android_ripple={{ color: 'rgba(255,255,255,0.22)' }}
-        style={({ pressed }) => [styles.launchInner, pressed && Platform.OS === 'ios' && styles.launchPressed]}
+        accessibilityState={{ busy, disabled: busy }}
+        android_ripple={{ color: 'rgba(255,255,255,0.22)', foreground: true }}
+        style={({ pressed }) => [styles.launchPressable, pressed && Platform.OS === 'ios' && styles.launchPressed]}
       >
         {content}
       </Pressable>
@@ -451,9 +485,9 @@ function MediaResult({ item, onPlay }: { item: DiscoveryItem; onPlay: () => void
   );
 }
 
-const LAUNCH_RADIUS = 12;
-/** Primaire assombri (retour visuel iOS : le ripple n'existe que sur Android). */
-const LAUNCH_PRESSED = '#4338CA';
+const LAUNCH_RADIUS = 14;
+const LAUNCH_GRADIENT = ['#6C47FF', '#7C3AED'] as const;
+const LAUNCH_BORDER = 'rgba(167, 139, 250, 0.55)';
 
 const styles = StyleSheet.create({
   root: {
@@ -481,32 +515,50 @@ const styles = StyleSheet.create({
   inputFlex: {
     flex: 1,
   },
-  launch: {
+  /** Conteneur arrondi : coupe dégradé et ripple ; aucune ombre ni elevation. */
+  launchBox: {
     minHeight: 50,
-    paddingHorizontal: 20,
-  },
-  /** Mobile : porteur de l'ombre, opaque et arrondi, sans `overflow`. */
-  launchShadow: {
     borderRadius: LAUNCH_RADIUS,
-    backgroundColor: colors.primary,
-    elevation: 6,
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.45,
-    shadowRadius: 10,
-  },
-  /** Mobile : surface pressable, seule à couper son contenu. */
-  launchInner: {
-    minHeight: 50,
-    paddingHorizontal: 20,
-    borderRadius: LAUNCH_RADIUS,
+    borderWidth: 1,
+    borderColor: LAUNCH_BORDER,
     overflow: 'hidden',
-    alignItems: 'center',
+    backgroundColor: '#6C47FF',
+  },
+  launchPressable: {
+    minHeight: 48,
     justifyContent: 'center',
-    backgroundColor: colors.primary,
   },
   launchPressed: {
-    backgroundColor: LAUNCH_PRESSED,
+    opacity: 0.85,
+  },
+  launchGradient: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  launchContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: 22,
+    minHeight: 48,
+  },
+  launchIcon: {
+    fontSize: 18,
+    color: '#FFFFFF',
+  },
+  /** TV : bordure de 2 px constante (pas de saut de mise en page au focus). */
+  launchTv: {
+    borderWidth: 2,
+    justifyContent: 'center',
+  },
+  launchTvFocused: {
+    borderColor: '#FFFFFF',
+    shadowOpacity: 0,
+    elevation: 0,
   },
   empty: {
     gap: 4,
@@ -521,9 +573,10 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   launchText: {
-    color: colors.text,
+    color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '800',
+    letterSpacing: 0.2,
   },
   banner: {
     borderRadius: 10,

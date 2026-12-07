@@ -265,6 +265,31 @@ export async function updateHousehold(
   return rows?.[0] ?? null;
 }
 
+// --- Cast vers la TV du foyer ----------------------------------------------------------
+
+/**
+ * Écrit `households.cast_payload` (commande de lecture pour la TV ICNTV du foyer).
+ * `updated_at` n'est PAS modifié : la synchronisation des profils et playlists
+ * (verrou optimiste sur `updated_at`) n'est pas perturbée.
+ */
+export async function sendCastPayload(syncCode: string, payload: unknown): Promise<void> {
+  const rows = await rest<{ sync_code: string }[]>(
+    'PATCH',
+    `households?sync_code=eq.${encodeURIComponent(syncCode)}&select=sync_code`,
+    { code: syncCode, body: { cast_payload: payload }, prefer: 'return=representation' },
+  );
+  if (!rows?.length) throw new SupabaseError('http', 'Foyer introuvable : reconnectez cet appareil au Code Foyer.');
+}
+
+export async function fetchCastPayload(syncCode: string, signal?: AbortSignal): Promise<unknown> {
+  const rows = await rest<{ cast_payload: unknown }[]>(
+    'GET',
+    `households?sync_code=eq.${encodeURIComponent(syncCode)}&select=cast_payload`,
+    { code: syncCode, signal },
+  );
+  return rows?.[0]?.cast_payload ?? null;
+}
+
 // --- Historique de lecture ------------------------------------------------------------
 
 export type WatchMediaType = 'movie' | 'series';

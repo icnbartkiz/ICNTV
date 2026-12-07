@@ -21,6 +21,8 @@ export const storageKeys = {
   syncPendingProgress: `${NS}:sync:pendingProgress`,
   /** Progressions reçues pas encore retrouvées dans les playlists de l'appareil (réessayées). */
   syncUnresolvedProgress: `${NS}:sync:unresolvedProgress`,
+  /** TV : identifiant de la dernière commande de cast traitée (jamais rejouée). */
+  castLastHandled: `${NS}:cast:lastHandled`,
 };
 
 /** Clés SecureStore (alphanumérique, ".", "-", "_" uniquement). */

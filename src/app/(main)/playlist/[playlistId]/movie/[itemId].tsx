@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
 import { Button } from '@/components/Button';
+import { CastButton } from '@/components/cast/CastSheet';
 import { CastRow } from '@/components/media/CastRow';
 import { MediaHero } from '@/components/media/MediaHero';
 import { TrailerModal } from '@/components/media/TrailerModal';
@@ -12,12 +13,14 @@ import { useTrailer } from '@/hooks/useTrailer';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { useMediaGate } from '@/hooks/useMediaGate';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
+import type { CastTarget } from '@/services/cast/castService';
+import { resolveStreamUrl } from '@/services/catalog';
 import { getMovieDetails, type MediaDetails, type PersonRef } from '@/services/metadata/mediaDetails';
 import { listFavorites, toggleFavorite } from '@/storage/libraryRepository';
 import { getProgress, progressKey, resumePosition, type PlaybackProgress } from '@/storage/progressRepository';
 import { colors } from '@/theme';
 import type { CatalogItem, ContentKind } from '@/types/models';
-import { goBack, openPlayer } from '@/utils/navigation';
+import { goBack, openPlayer, type PlayerParams } from '@/utils/navigation';
 
 type Params = {
   playlistId: string;
@@ -90,8 +93,7 @@ export default function MovieDetailScreen() {
     }, [profile.id, p.playlistId, p.itemId, p.kind]),
   );
 
-  const play = (restart: boolean) =>
-    openPlayer({
+  const playerParams = (restart: boolean): PlayerParams => ({
       playlistId: p.playlistId,
       kind: 'vod',
       itemId: p.itemId,
@@ -103,6 +105,18 @@ export default function MovieDetailScreen() {
       logo: details?.poster ?? p.logo,
       restart: restart ? '1' : undefined,
     });
+  const play = (restart: boolean) => openPlayer(playerParams(restart));
+
+  /** Cast : flux du film et position de reprise. */
+  const castTarget = async (): Promise<CastTarget> => {
+    if (!gate.playlist) throw new Error('Playlist indisponible.');
+    return {
+      url: await resolveStreamUrl(gate.playlist, 'vod', p.itemId, item.extension),
+      title: details?.title ?? p.name,
+      params: playerParams(false),
+      positionSeconds: resumePosition(progress),
+    };
+  };
 
   const openPerson = (person: PersonRef) =>
     router.push({
@@ -152,6 +166,7 @@ export default function MovieDetailScreen() {
                   onPress={() => setTrailer(trailerInfo.youtubeId ?? null)}
                 />
               ) : null}
+              <CastButton getTarget={castTarget} />
               <Button
                 label={favorite ? '★ Retirer des favoris' : '☆ Favoris'}
                 variant="secondary"

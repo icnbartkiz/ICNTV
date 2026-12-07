@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useEventListener } from 'expo';
 
 import { Button } from '@/components/Button';
+import { CastSheet } from '@/components/cast/CastSheet';
 import { ErrorView, LoadingView } from '@/components/StateViews';
 import { VideoPlayer } from '@/components/VideoPlayer';
 import { useActiveProfile } from '@/context/ProfileContext';
@@ -13,6 +14,7 @@ import { useNow } from '@/hooks/useNow';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
 import { useStreamPlayer } from '@/hooks/useStreamPlayer';
 import { getCategoryItems, resolveStreamUrl } from '@/services/catalog';
+import type { CastTarget } from '@/services/cast/castService';
 import { findCurrent } from '@/services/epg/epgService';
 import { applyLiveFormat, canUseExternalPlayer, openInExternalPlayer } from '@/services/playback';
 import { useDeviceSettings } from '@/storage/deviceSettings';
@@ -93,7 +95,9 @@ export default function PlayerScreen() {
         getProgress(profile.id, key!),
       ]);
       if (!active) return;
-      setStartAt(params.restart ? 0 : resumePosition(saved));
+      // Position imposée (cast depuis un autre appareil), sinon reprise sauvegardée.
+      const forced = toInt(params.position);
+      setStartAt(forced !== undefined ? forced : params.restart ? 0 : resumePosition(saved));
       setItems([
         {
           id: params.itemId,
@@ -122,7 +126,27 @@ export default function PlayerScreen() {
   const current = items?.find((i) => i.id === currentId) ?? null;
   const streamUrl =
     current?.streamUrl && isLive ? applyLiveFormat(current.streamUrl, settings.liveFormat) : current?.streamUrl;
-  const { player, reload } = useStreamPlayer(external ? undefined : streamUrl, current?.name, startAt);
+  const { player, reload, notice } = useStreamPlayer(external ? undefined : streamUrl, current?.name, startAt, {
+    adaptive: true,
+  });
+  const [castOpen, setCastOpen] = useState(false);
+
+  // Un autre lecteur ouvert par-dessus (lecture castée depuis un téléphone) : celui-ci se met en pause.
+  useFocusEffect(useCallback(() => () => player.pause(), [player]));
+
+  /** Ce qui est envoyé au cast : l'élément en cours (chaîne zappée comprise) et la position actuelle. */
+  const castTarget = (): CastTarget => {
+    if (!current || !streamUrl) throw new Error('Aucun flux en cours de lecture.');
+    const routeParams = Object.fromEntries(
+      Object.entries(params).filter(([k, v]) => typeof v === 'string' && v !== '' && k !== 'position' && k !== 'restart'),
+    ) as unknown as PlayerParams;
+    return {
+      url: streamUrl,
+      title: current.name,
+      params: { ...routeParams, kind, itemId: current.id, title: current.name },
+      positionSeconds: isLive ? 0 : player.currentTime,
+    };
+  };
 
   const launchExternal = async () => {
     if (!streamUrl || !current) return;
@@ -242,9 +266,12 @@ export default function PlayerScreen() {
           onZap={isLive ? zap : undefined}
           onRetry={reload}
           onOpenExternal={canUseExternalPlayer ? () => void launchExternal() : undefined}
+          onCast={() => setCastOpen(true)}
+          notice={notice}
           style={styles.hiddenPreview}
         />
       )}
+      <CastSheet visible={castOpen} onClose={() => setCastOpen(false)} getTarget={castTarget} />
       {pinPrompt}
     </View>
   );

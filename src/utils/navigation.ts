@@ -53,6 +53,8 @@ export interface PlayerParams {
   logo?: string;
   /** "1" : ignorer la position sauvegardée. */
   restart?: string;
+  /** Position de départ imposée en secondes (cast depuis un autre appareil). */
+  position?: string;
 }
 
 export function openPlayer(params: PlayerParams) {
