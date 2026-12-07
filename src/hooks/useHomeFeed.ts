@@ -18,6 +18,7 @@ import {
   type DiscoveryCatalog,
   type DiscoveryItem,
 } from '@/services/discovery';
+import { onSyncApplied } from '@/services/sync/syncEngine';
 import { listFavorites, listHistory } from '@/storage/libraryRepository';
 import { getProgressMap, type ProgressMap } from '@/storage/progressRepository';
 import type { LibraryItem } from '@/types/models';
@@ -49,6 +50,12 @@ export function useHomeFeed(profileId: string) {
     ]);
     setLibrary({ favorites, history, progress });
   }, [profileId]);
+
+  // « Reprendre la lecture » et Ma Liste mis à jour dès qu'un autre appareil a synchronisé.
+  useEffect(
+    () => onSyncApplied(({ library, progress }) => (library || progress) && void reloadLibrary()),
+    [reloadLibrary],
+  );
 
   useFocusEffect(
     useCallback(() => {

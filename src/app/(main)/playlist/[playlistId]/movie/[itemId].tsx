@@ -99,6 +99,7 @@ export default function MovieDetailScreen() {
       categoryName: gate.category?.name ?? p.categoryName ?? '',
       title: details?.title ?? p.name,
       extension: item.extension,
+      tmdbId: details?.tmdbId ? String(details.tmdbId) : undefined,
       logo: details?.poster ?? p.logo,
       restart: restart ? '1' : undefined,
     });

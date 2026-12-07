@@ -10,12 +10,37 @@ export async function readJson<T>(key: string, fallback: T): Promise<T> {
   }
 }
 
+// --- Notification des écritures (synchronisation en arrière-plan) -------------------
+
+type WriteListener = (key: string) => void;
+const writeListeners = new Set<WriteListener>();
+
+/** Appelé après chaque écriture / suppression d'une clé JSON. */
+export function onStorageWrite(listener: WriteListener): () => void {
+  writeListeners.add(listener);
+  return () => {
+    writeListeners.delete(listener);
+  };
+}
+
+function notifyWrite(key: string) {
+  writeListeners.forEach((l) => {
+    try {
+      l(key);
+    } catch (error) {
+      console.warn('[storage] écouteur en échec', error);
+    }
+  });
+}
+
 export async function writeJson<T>(key: string, value: T): Promise<void> {
   await AsyncStorage.setItem(key, JSON.stringify(value));
+  notifyWrite(key);
 }
 
 export async function removeKeys(keys: string[]): Promise<void> {
   if (keys.length > 0) await AsyncStorage.multiRemove(keys);
+  keys.forEach(notifyWrite);
 }
 
 // Sérialise les lecture-modification-écriture par clé pour éviter les écrasements

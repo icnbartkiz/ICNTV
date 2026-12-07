@@ -31,7 +31,10 @@ import { goBack } from '@/utils/navigation';
 
 type Params = { [K in keyof PlayerParams]: string };
 
-const SAVE_EVERY_S = 10;
+/** Sauvegarde locale + envoi au cloud pendant la lecture. */
+const SAVE_EVERY_S = 15;
+
+const toInt = (v: string | undefined) => (v && /^\d+$/.test(v) ? Number(v) : undefined);
 
 /**
  * Lecteur plein écran : chaînes (avec zapping dans la catégorie), films et
@@ -70,6 +73,9 @@ export default function PlayerScreen() {
     extension: params.extension,
     seriesId: params.seriesId,
     seriesTitle: params.seriesTitle,
+    season: toInt(params.season),
+    episode: toInt(params.episode),
+    tmdbId: toInt(params.tmdbId),
   };
   const metaRef = useRef(progressMeta);
 
@@ -161,7 +167,8 @@ export default function PlayerScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current]);
 
-  // Sauvegarde de la position (toutes les 10 s, en fin de lecture et en quittant).
+  // Sauvegarde de la position (toutes les 15 s, à la pause, en fin de lecture et en
+  // quittant). Chaque sauvegarde part aussi vers le cloud (Code Foyer) en arrière-plan.
   const lastSaved = useRef(0);
   const lastPosition = useRef({ position: 0, duration: 0 });
   useEventListener(player, 'timeUpdate', ({ currentTime }) => {
@@ -171,6 +178,14 @@ export default function PlayerScreen() {
       lastSaved.current = currentTime;
       void saveProgress(profile.id, key, currentTime, player.duration, metaRef.current);
     }
+  });
+  // Pause : position envoyée immédiatement (reprise exacte sur un autre appareil).
+  useEventListener(player, 'playingChange', ({ isPlaying }) => {
+    if (isPlaying || !key || player.duration <= 0) return;
+    const position = player.currentTime;
+    if (position <= 0) return;
+    lastSaved.current = position;
+    void saveProgress(profile.id, key, position, player.duration, metaRef.current);
   });
   useEventListener(player, 'playToEnd', () => {
     if (key && player.duration > 0) {

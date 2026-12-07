@@ -15,6 +15,10 @@ export const storageKeys = {
   progress: (profileId: string) => `${NS}:p:${profileId}:progress`,
   /** Réglages de l'appareil (lecture, formats, VPN), communs à tous les profils. */
   deviceSettings: `${NS}:deviceSettings`,
+  /** Synchronisation : Code Foyer, dernière synchro, empreintes de la dernière fusion. */
+  syncState: `${NS}:sync:state`,
+  /** Progressions en attente d'envoi (hors-ligne) : `${profileId}|${progressKey}`. */
+  syncPendingProgress: `${NS}:sync:pendingProgress`,
 };
 
 /** Clés SecureStore (alphanumérique, ".", "-", "_" uniquement). */
@@ -26,4 +30,7 @@ export const secureKeys = {
   tmdbApiKey: 'tmdb_api_key',
   /** Clé Google AI Studio (Gemini) personnalisée, partagée par tous les profils. */
   aiApiKey: 'ai_api_key',
+  /** Supabase : repli quand `EXPO_PUBLIC_SUPABASE_URL` / `_ANON_KEY` sont absents du build. */
+  supabaseUrl: 'supabase_url',
+  supabaseKey: 'supabase_key',
 };

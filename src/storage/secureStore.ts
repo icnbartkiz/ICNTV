@@ -26,11 +26,15 @@ async function verifyPin(key: string, pin: string): Promise<boolean> {
 
 export const profilePinStore = {
   set: (profileId: string, pin: string | null) => setPin(secureKeys.profilePin(profileId), pin),
+  /** Synchronisation multi-appareils uniquement. */
+  get: (profileId: string) => SecureStore.getItemAsync(secureKeys.profilePin(profileId)),
   verify: (profileId: string, pin: string) => verifyPin(secureKeys.profilePin(profileId), pin),
 };
 
 export const parentalPinStore = {
   set: (profileId: string, pin: string | null) => setPin(secureKeys.parentalPin(profileId), pin),
+  /** Synchronisation multi-appareils uniquement. */
+  get: (profileId: string) => SecureStore.getItemAsync(secureKeys.parentalPin(profileId)),
   verify: (profileId: string, pin: string) => verifyPin(secureKeys.parentalPin(profileId), pin),
 };
 
@@ -64,5 +68,21 @@ export const aiKeyStore = {
   async set(key: string | null): Promise<void> {
     if (key) await SecureStore.setItemAsync(secureKeys.aiApiKey, key.trim());
     else await SecureStore.deleteItemAsync(secureKeys.aiApiKey);
+  },
+};
+
+export const supabaseConfigStore = {
+  async get(): Promise<{ url: string | null; key: string | null }> {
+    const [url, key] = await Promise.all([
+      SecureStore.getItemAsync(secureKeys.supabaseUrl),
+      SecureStore.getItemAsync(secureKeys.supabaseKey),
+    ]);
+    return { url, key };
+  },
+  async set(url: string | null, key: string | null): Promise<void> {
+    if (url?.trim()) await SecureStore.setItemAsync(secureKeys.supabaseUrl, url.trim());
+    else await SecureStore.deleteItemAsync(secureKeys.supabaseUrl);
+    if (key?.trim()) await SecureStore.setItemAsync(secureKeys.supabaseKey, key.trim());
+    else await SecureStore.deleteItemAsync(secureKeys.supabaseKey);
   },
 };

@@ -6,6 +6,7 @@ import { Screen, TAB_EDGES } from '@/components/Screen';
 import { TmdbKeySection } from '@/components/TmdbKeySection';
 import { AiKeySection } from '@/components/settings/AiKeySection';
 import { PlaybackSection } from '@/components/settings/PlaybackSection';
+import { SyncSection } from '@/components/settings/SyncSection';
 import { VpnSection } from '@/components/settings/VpnSection';
 import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
@@ -93,6 +94,8 @@ export default function SettingsScreen() {
           }
         />
       </View>
+
+      <SyncSection />
 
       <PlaybackSection />
 

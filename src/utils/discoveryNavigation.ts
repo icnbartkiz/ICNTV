@@ -3,6 +3,8 @@ import type { MediaDetails, SeriesDetails } from '@/services/metadata/mediaDetai
 import { progressKey, resumePosition, type ProgressMap } from '@/storage/progressRepository';
 import { openMediaDetail, openPlayer } from '@/utils/navigation';
 
+const tmdbParam = (id: number | undefined) => (id ? String(id) : undefined);
+
 /** Fiche film / série (Infos, casting, épisodes). */
 export function openDetail(d: DiscoveryItem) {
   openMediaDetail(d.playlist, d.item, d.categoryName);
@@ -26,6 +28,7 @@ export function playNow(d: DiscoveryItem, details: MediaDetails | SeriesDetails 
       categoryName: d.categoryName,
       title: d.title,
       extension: details?.extension ?? d.item.extension,
+      tmdbId: tmdbParam(details?.tmdbId ?? d.tmdbId),
       logo: d.poster,
     });
     return;
@@ -55,6 +58,9 @@ export function playNow(d: DiscoveryItem, details: MediaDetails | SeriesDetails 
     extension: e.extension,
     seriesId: d.item.id,
     seriesTitle: details.title,
+    season: String(e.season),
+    episode: String(e.number),
+    tmdbId: tmdbParam(details.tmdbId ?? d.tmdbId),
     logo: details.poster ?? d.poster,
   });
 }
@@ -71,6 +77,9 @@ export function resume(c: ContinueItem) {
     extension: c.meta.extension,
     seriesId: c.meta.seriesId,
     seriesTitle: c.meta.seriesTitle,
+    season: c.meta.season === undefined ? undefined : String(c.meta.season),
+    episode: c.meta.episode === undefined ? undefined : String(c.meta.episode),
+    tmdbId: tmdbParam(c.meta.tmdbId),
     logo: c.meta.logo,
   });
 }

@@ -45,6 +45,11 @@ export interface PlayerParams {
   /** Épisode : série parente (historique, retour). */
   seriesId?: string;
   seriesTitle?: string;
+  /** Épisode : numéros de saison et d'épisode (synchronisation multi-appareils). */
+  season?: string;
+  episode?: string;
+  /** Identifiant TMDB du film ou de la série, s'il est connu. */
+  tmdbId?: string;
   logo?: string;
   /** "1" : ignorer la position sauvegardée. */
   restart?: string;

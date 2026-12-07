@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 
+import { onSyncApplied } from '@/services/sync/syncEngine';
 import * as repo from '@/storage/profileRepository';
 import type { PinChange, ProfileInput } from '@/storage/profileRepository';
 import type { Profile } from '@/types/models';
@@ -42,6 +43,9 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   const reload = useCallback(async () => {
     setProfiles(await repo.listProfiles());
   }, []);
+
+  // Profils reçus d'un autre appareil (synchronisation Code Foyer).
+  useEffect(() => onSyncApplied(({ profiles }) => profiles && void reload()), [reload]);
 
   useEffect(() => {
     void (async () => {

@@ -16,6 +16,11 @@ export interface ProgressMeta {
   /** Épisode : série parente. */
   seriesId?: string;
   seriesTitle?: string;
+  /** Épisode : numéros de saison / d'épisode (clé de synchronisation multi-appareils). */
+  season?: number;
+  episode?: number;
+  /** Identifiant TMDB du film ou de la série, s'il est connu. */
+  tmdbId?: number;
 }
 
 export interface PlaybackProgress {
@@ -34,6 +39,19 @@ export function parseProgressKey(key: string): { playlistId: string; kind: Progr
 }
 
 export type ProgressMap = Record<string, PlaybackProgress>;
+
+// --- Notification (synchronisation multi-appareils) ---------------------------------
+
+type ProgressListener = (profileId: string, key: string, progress: PlaybackProgress) => void;
+const listeners = new Set<ProgressListener>();
+
+/** Appelé après chaque position enregistrée localement. */
+export function onProgressSaved(listener: ProgressListener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 const MAX_ENTRIES = 1000;
 /** Au-delà de 92 % (générique de fin), le contenu est considéré comme vu. */
@@ -61,7 +79,7 @@ export async function saveProgress(
 ): Promise<void> {
   if (!Number.isFinite(position) || !Number.isFinite(duration) || duration <= 0) return;
   const finished = position / duration >= FINISHED_RATIO;
-  await updateJson<ProgressMap>(storageKeys.progress(profileId), {}, (map) => {
+  const saved = await updateJson<ProgressMap>(storageKeys.progress(profileId), {}, (map) => {
     const next: ProgressMap = {
       ...map,
       [key]: {
@@ -81,6 +99,31 @@ export async function saveProgress(
     }
     return next;
   });
+  const entry = saved[key];
+  if (entry) listeners.forEach((l) => l(profileId, key, entry));
+}
+
+/**
+ * Fusion d'entrées venues d'un autre appareil : l'entrée la plus récente
+ * (`updatedAt`) gagne. Sans notification (pas de renvoi vers le cloud).
+ */
+export async function mergeProgress(profileId: string, incoming: ProgressMap): Promise<number> {
+  let changed = 0;
+  const keys = Object.keys(incoming);
+  if (keys.length === 0) return 0;
+  await updateJson<ProgressMap>(storageKeys.progress(profileId), {}, (map) => {
+    const next = { ...map };
+    for (const k of keys) {
+      const remote = incoming[k];
+      const local = next[k];
+      if (!local || remote.updatedAt > local.updatedAt) {
+        next[k] = { ...remote, meta: remote.meta ?? local?.meta };
+        changed++;
+      }
+    }
+    return changed > 0 ? next : map;
+  });
+  return changed;
 }
 
 /** Position de reprise, ou 0 si le contenu est terminé / à peine commencé. */

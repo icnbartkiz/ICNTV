@@ -129,6 +129,12 @@ export default function WhoIsWatchingScreen() {
         ) : (
           <Text style={styles.hint}>Créez un premier profil pour commencer.</Text>
         )}
+        <Button
+          label={profiles.length > 0 ? '🔄 Synchronisation & Multi-appareils' : '📲 J’ai déjà ICNTV sur un autre appareil'}
+          variant="ghost"
+          onPress={() => router.push('/sync')}
+          style={styles.manage}
+        />
       </ScrollView>
       {pinPrompt}
     </SafeAreaView>

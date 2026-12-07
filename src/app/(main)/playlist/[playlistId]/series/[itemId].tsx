@@ -144,6 +144,9 @@ export default function SeriesDetailScreen() {
       extension: e.extension,
       seriesId: p.itemId,
       seriesTitle: details?.title ?? p.name,
+      season: String(e.season),
+      episode: String(e.number),
+      tmdbId: details?.tmdbId ? String(details.tmdbId) : undefined,
       logo: details?.poster ?? p.logo,
     });
 

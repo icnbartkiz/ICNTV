@@ -4,6 +4,7 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
 import { BootScreen } from '@/components/BootScreen';
+import { useCloudSync } from '@/hooks/useCloudSync';
 import { ProfileProvider, useProfiles } from '@/context/ProfileContext';
 import { BOOT_MAX_MS, BOOT_STEPS, runBootSequence, type BootProgress } from '@/services/boot';
 import { loadDeviceSettings } from '@/storage/deviceSettings';
@@ -16,12 +17,20 @@ export default function RootLayout() {
   return (
     <ProfileProvider>
       <StatusBar style="light" />
+      <CloudSync />
       <View style={styles.root}>
         <RootStack />
         <BootOverlay />
       </View>
     </ProfileProvider>
   );
+}
+
+/** Synchronisation multi-appareils en arrière-plan (Code Foyer). */
+function CloudSync() {
+  const { activeProfile } = useProfiles();
+  useCloudSync(activeProfile?.id ?? null);
+  return null;
 }
 
 /** Le démarrage ne s'affiche qu'une fois par lancement (pas au changement de profil). */
@@ -107,6 +116,7 @@ function RootStack() {
           {/* Pas de geste « retour » vers « Qui regarde ? » : on change de profil via le menu. */}
           <Stack.Screen name="(main)" options={{ headerShown: false, gestureEnabled: false }} />
         </Stack.Protected>
+        <Stack.Screen name="sync" options={{ title: 'Synchronisation & Multi-appareils' }} />
       </Stack>
   );
 }
