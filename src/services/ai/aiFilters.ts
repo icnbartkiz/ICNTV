@@ -84,6 +84,45 @@ export const AI_GENRE_PATTERNS: Record<AiGenre, RegExp> = {
   western: /western|cowboy/i,
 };
 
+/**
+ * Genres TMDB équivalents (identifiants stables de l'API), pour
+ * `/discover/movie` et `/discover/tv`. Absent : genre sans équivalent.
+ */
+export const AI_GENRE_TMDB_IDS: Record<AiGenre, { movie?: number; tv?: number }> = {
+  action: { movie: 28, tv: 10759 },
+  adventure: { movie: 12, tv: 10759 },
+  animation: { movie: 16, tv: 16 },
+  comedy: { movie: 35, tv: 35 },
+  crime: { movie: 80, tv: 80 },
+  documentary: { movie: 99, tv: 99 },
+  drama: { movie: 18, tv: 18 },
+  family: { movie: 10751, tv: 10751 },
+  fantasy: { movie: 14, tv: 10765 },
+  history: { movie: 36 },
+  horror: { movie: 27 },
+  kids: { tv: 10762 },
+  music: { movie: 10402 },
+  mystery: { movie: 9648, tv: 9648 },
+  news: { tv: 10763 },
+  romance: { movie: 10749 },
+  scifi: { movie: 878, tv: 10765 },
+  sport: {},
+  thriller: { movie: 53 },
+  war: { movie: 10752, tv: 10768 },
+  western: { movie: 37, tv: 37 },
+};
+
+/** Genres AI correspondant à des identifiants de genres TMDB. */
+export function genresFromTmdbIds(ids: readonly number[] | undefined): Set<AiGenre> {
+  const out = new Set<AiGenre>();
+  if (!ids?.length) return out;
+  for (const g of AI_GENRES) {
+    const { movie, tv } = AI_GENRE_TMDB_IDS[g];
+    if ((movie !== undefined && ids.includes(movie)) || (tv !== undefined && ids.includes(tv))) out.add(g);
+  }
+  return out;
+}
+
 /** Genres « TV en direct » : orientent une recherche vers les chaînes. */
 export const LIVE_GENRES: ReadonlySet<AiGenre> = new Set(['sport', 'news', 'kids', 'music', 'documentary']);
 
@@ -101,6 +140,12 @@ export interface AiFilters {
   epgKeywords: string[];
   /** Mots recherchés dans les titres / noms de chaînes. */
   titleKeywords: string[];
+  /** Thèmes explicites, lisibles (« Religion », « Histoire »). */
+  themes: string[];
+  /** Mots-clés et synonymes FR + EN (8 à 12 de l'IA, complétés par le dictionnaire) pour le matching titre / catégorie / synopsis. */
+  searchTerms: string[];
+  /** 1 à 3 mots-clés anglais courts pour `/search/keyword` TMDB. */
+  tmdbKeywordQueries: string[];
   /** Phrase courte (FR) expliquant ce qui a été compris. */
   explanation: string;
 }
@@ -116,11 +161,54 @@ export const EMPTY_AI_FILTERS: AiFilters = {
   maxDurationMinutes: null,
   epgKeywords: [],
   titleKeywords: [],
+  themes: [],
+  searchTerms: [],
+  tmdbKeywordQueries: [],
   explanation: '',
 };
 
 const CONTENT_TYPES: readonly AiContentType[] = ['all', 'movie', 'series', 'live'];
 const isGenre = (v: unknown): v is AiGenre => typeof v === 'string' && (AI_GENRES as readonly string[]).includes(v);
+
+const plainLabel = (v: string) =>
+  v
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z]+/g, '');
+
+/** Libellés FR / EN tolérés en plus des identifiants (« Histoire », « Science-Fiction », « Concert »…). */
+const GENRE_ALIASES: Record<string, AiGenre> = {
+  ...Object.fromEntries(AI_GENRES.map((g) => [plainLabel(AI_GENRE_LABELS[g]), g])),
+  aventure: 'adventure',
+  comedie: 'comedy',
+  documentaire: 'documentary',
+  drame: 'drama',
+  famille: 'family',
+  familial: 'family',
+  fantastique: 'fantasy',
+  histoire: 'history',
+  historique: 'history',
+  horreur: 'horror',
+  jeunesse: 'kids',
+  enfants: 'kids',
+  musique: 'music',
+  concert: 'music',
+  mystere: 'mystery',
+  infos: 'news',
+  information: 'news',
+  sciencefiction: 'scifi',
+  policier: 'crime',
+  guerre: 'war',
+};
+
+/** Identifiant de genre depuis un identifiant ou un libellé normalisé. */
+export function toGenre(v: unknown): AiGenre | null {
+  if (typeof v !== 'string') return null;
+  const lower = v.trim().toLowerCase();
+  if (isGenre(lower)) return lower;
+  return GENRE_ALIASES[plainLabel(v)] ?? null;
+}
 
 function toNumber(v: unknown, min: number, max: number): number | null {
   const n = typeof v === 'string' ? Number(v.replace(',', '.')) : v;
@@ -130,13 +218,26 @@ function toNumber(v: unknown, min: number, max: number): number | null {
 
 function toStrings(v: unknown, max = 8): string[] {
   if (!Array.isArray(v)) return [];
-  return [...new Set(v.filter((s): s is string => typeof s === 'string').map((s) => s.trim()).filter((s) => s.length > 1 && s.length < 60))].slice(0, max);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of v) {
+    if (typeof raw !== 'string') continue;
+    const s = raw.trim();
+    const key = s.toLowerCase();
+    if (s.length < 2 || s.length >= 60 || seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
+  }
+  return out.slice(0, max);
 }
+
+/** Majuscule initiale (« religion » → « Religion »). */
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** Valide et normalise une réponse JSON (IA) : tout champ invalide est ignoré. */
 export function sanitizeAiFilters(raw: unknown): AiFilters {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const genres = (v: unknown) => [...new Set(Array.isArray(v) ? v.map((g) => String(g).toLowerCase()).filter(isGenre) : [])];
+  const genres = (v: unknown) => [...new Set(Array.isArray(v) ? v.map(toGenre).filter((g): g is AiGenre => g !== null) : [])];
   const contentType = CONTENT_TYPES.includes(o.contentType as AiContentType) ? (o.contentType as AiContentType) : 'all';
   const exclude = genres(o.excludeGenres);
   const year = new Date().getFullYear() + 1;
@@ -155,6 +256,9 @@ export function sanitizeAiFilters(raw: unknown): AiFilters {
     maxDurationMinutes: toNumber(o.maxDurationMinutes, 10, 600),
     epgKeywords: toStrings(o.epgKeywords),
     titleKeywords: toStrings(o.titleKeywords),
+    themes: toStrings(o.themes, 4).map(capitalize),
+    searchTerms: toStrings(o.searchTerms, 24).map((t) => t.toLowerCase()),
+    tmdbKeywordQueries: toStrings(o.tmdbKeywordQueries, 3).map((t) => t.toLowerCase()),
     explanation: typeof o.explanation === 'string' ? o.explanation.trim().slice(0, 300) : '',
   };
 }
@@ -171,7 +275,10 @@ export function isEmptyFilters(f: AiFilters): boolean {
     !f.minRating &&
     !f.maxDurationMinutes &&
     f.epgKeywords.length === 0 &&
-    f.titleKeywords.length === 0
+    f.titleKeywords.length === 0 &&
+    f.themes.length === 0 &&
+    f.searchTerms.length === 0 &&
+    f.tmdbKeywordQueries.length === 0
   );
 }
 
@@ -183,6 +290,33 @@ const TYPE_LABELS: Record<AiContentType, string> = {
 };
 
 export const contentTypeLabel = (t: AiContentType) => TYPE_LABELS[t];
+
+const TYPE_SHORT_LABELS: Record<AiContentType, string> = {
+  all: 'Tout',
+  movie: 'Film',
+  series: 'Série',
+  live: 'Direct',
+};
+
+/** Libellé court des puces et du message « aucun résultat » (Film / Série / Direct). */
+export const contentTypeShortLabel = (t: AiContentType) => TYPE_SHORT_LABELS[t];
+
+/** « Film · Histoire · Religion · avec Tom Hanks · 1990–1999 » (message « aucun résultat »). */
+export function criteriaSummary(f: AiFilters): string {
+  const parts: string[] = [];
+  if (f.contentType !== 'all') parts.push(TYPE_SHORT_LABELS[f.contentType]);
+  parts.push(...f.includeGenres.map((g) => AI_GENRE_LABELS[g]));
+  parts.push(...f.themes.filter((t) => !parts.some((p) => p.toLowerCase() === t.toLowerCase())));
+  if (f.actorName) parts.push(`avec ${f.actorName}`);
+  if (f.yearMin && f.yearMax) parts.push(f.yearMin === f.yearMax ? `${f.yearMin}` : `${f.yearMin}–${f.yearMax}`);
+  else if (f.yearMin) parts.push(`depuis ${f.yearMin}`);
+  else if (f.yearMax) parts.push(`jusqu'à ${f.yearMax}`);
+  if (f.minRating) parts.push(`note ≥ ${f.minRating}/10`);
+  if (f.maxDurationMinutes) parts.push(`< ${formatMinutes(f.maxDurationMinutes)}`);
+  parts.push(...f.excludeGenres.map((g) => `sans ${AI_GENRE_LABELS[g].toLowerCase()}`));
+  parts.push(...f.titleKeywords.map((k) => `« ${k} »`));
+  return parts.join(' · ') || 'vos critères';
+}
 
 export function formatMinutes(min: number): string {
   const h = Math.floor(min / 60);
@@ -196,6 +330,7 @@ export function describeFilters(f: AiFilters): string {
   parts.push(f.contentType === 'all' ? 'Films, séries et chaînes' : TYPE_LABELS[f.contentType]);
   if (f.includeGenres.length) parts.push(f.includeGenres.map((g) => AI_GENRE_LABELS[g].toLowerCase()).join(' / '));
   if (f.excludeGenres.length) parts.push(`sans ${f.excludeGenres.map((g) => AI_GENRE_LABELS[g].toLowerCase()).join(' ni ')}`);
+  if (f.themes.length) parts.push(`thème : ${f.themes.join(', ').toLowerCase()}`);
   if (f.actorName) parts.push(`avec ${f.actorName}`);
   if (f.yearMin && f.yearMax) parts.push(f.yearMin === f.yearMax ? `de ${f.yearMin}` : `de ${f.yearMin} à ${f.yearMax}`);
   else if (f.yearMin) parts.push(`depuis ${f.yearMin}`);

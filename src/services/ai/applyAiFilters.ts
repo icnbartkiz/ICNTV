@@ -1,12 +1,26 @@
 /**
  * Applique les filtres IA au catalogue AUTORISÉ du profil actif : films, séries
  * et chaînes des playlists visibles, catégories verrouillées exclues (voir
- * `loadSearchSources`). Le casting est résolu via TMDB (si clé) + casting local.
+ * `loadSearchSources`).
+ *
+ * Pertinence stricte : chaque titre reçoit un score calculé sur son titre, sa
+ * catégorie IPTV, ses genres et son synopsis (s'il est connu), croisé avec
+ * TMDB (`/search/keyword` + `/discover`). Dès qu'un thème, un genre ou un
+ * acteur est demandé, un titre qui n'y correspond pas n'est JAMAIS renvoyé :
+ * aucun remplissage avec le reste du catalogue.
  */
-import { AI_GENRE_PATTERNS, LIVE_GENRES, type AiFilters, type AiGenre } from './aiFilters';
-import { findPersonInCatalog, type DiscoveryCatalog, type DiscoveryItem } from '../discovery';
+import { AI_GENRE_PATTERNS, AI_GENRE_TMDB_IDS, genresFromTmdbIds, LIVE_GENRES, type AiFilters, type AiGenre } from './aiFilters';
+import { normalizeTerm, themeGenre, themeTerms } from './aiThemes';
+import { findPersonInCatalog, getCachedDetails, matchTmdbInCatalog, type DiscoveryCatalog, type DiscoveryItem } from '../discovery';
 import { containsAll, currentProgramme, queryTokens, searchText, cleanChannelName, type LiveMatch, type LiveSchedules } from '../liveSearch';
-import { getTmdbCombinedCredits, hasTmdbKey, searchTmdbPeople } from '../metadata/tmdb';
+import {
+  discoverTmdb,
+  getTmdbCombinedCredits,
+  hasTmdbKey,
+  searchTmdbKeywords,
+  searchTmdbPeople,
+  type TmdbListItem,
+} from '../metadata/tmdb';
 import { resolveRating } from '../ratings';
 import type { ChannelHit } from '../search';
 
@@ -16,6 +30,8 @@ export interface AiResults {
   channels: LiveMatch[];
   /** Acteur demandé mais introuvable dans le catalogue. */
   actorNotFound?: boolean;
+  /** Titres du catalogue confirmés par TMDB (mots-clés / genres). */
+  tmdbConfirmed?: number;
 }
 
 const MEDIA_LIMIT = 40;
@@ -46,12 +62,132 @@ export async function resolveActorKeys(catalog: DiscoveryCatalog, name: string):
   return new Set(available.map((i) => i.key));
 }
 
-function filterMedia(catalog: DiscoveryCatalog, f: AiFilters, actorKeys: Set<string> | null): DiscoveryItem[] {
+// --- Croisement TMDB -------------------------------------------------------------------
+
+/** Ce que TMDB confirme pour un titre du catalogue. */
+interface TmdbEvidence {
+  /** Genres TMDB du titre (pour l'inclusion ET l'exclusion). */
+  genres: Set<AiGenre>;
+  /** Trouvé via les mots-clés thématiques (religion, faith…). */
+  keyword: boolean;
+}
+
+type TmdbKind = 'movie' | 'tv';
+
+/**
+ * Interroge TMDB en parallèle : `/search/keyword` (mots-clés anglais) puis
+ * `/discover/movie|tv` (mots-clés en OU, genres demandés en ET, plus une
+ * passe mots-clés seuls), et croise les titres FR + VO avec le catalogue.
+ */
+async function crossWithTmdb(catalog: DiscoveryCatalog, f: AiFilters): Promise<Map<string, TmdbEvidence>> {
+  const evidence = new Map<string, TmdbEvidence>();
+  if (f.contentType === 'live') return evidence;
+  const wantsKeywords = f.tmdbKeywordQueries.length > 0;
+  if (!wantsKeywords && f.includeGenres.length === 0) return evidence;
+  if (!(await hasTmdbKey())) return evidence;
+
+  const keywordIds = wantsKeywords
+    ? [
+        ...new Set(
+          (await Promise.all(f.tmdbKeywordQueries.map((q) => searchTmdbKeywords(q, 2).catch(() => []))))
+            .flat()
+            .map((k) => k.id),
+        ),
+      ].slice(0, 6)
+    : [];
+  // Mots-clés demandés mais inconnus de TMDB : le croisement par genre seul serait hors-sujet.
+  if (wantsKeywords && keywordIds.length === 0) return evidence;
+
+  const kinds: TmdbKind[] = f.contentType === 'movie' ? ['movie'] : f.contentType === 'series' ? ['tv'] : ['movie', 'tv'];
+  const jobs: Promise<{ list: TmdbListItem[]; keyword: boolean }>[] = [];
+  const run = (kind: TmdbKind, params: Parameters<typeof discoverTmdb>[1], keyword: boolean) =>
+    jobs.push(
+      discoverTmdb(kind, params)
+        .then((list) => ({ list, keyword }))
+        .catch(() => ({ list: [], keyword })),
+    );
+
+  for (const kind of kinds) {
+    const genreIds = f.includeGenres
+      .map((g) => AI_GENRE_TMDB_IDS[g][kind])
+      .filter((id): id is number => id !== undefined);
+    if (keywordIds.length) {
+      run(kind, { keywordIds, genreIds, page: 1 }, true);
+      run(kind, { keywordIds, genreIds, page: 2 }, true);
+      // Mots-clés seuls : le genre est alors vérifié via `genre_ids`.
+      if (genreIds.length) run(kind, { keywordIds, page: 1 }, true);
+    } else if (genreIds.length) {
+      run(kind, { genreIds, page: 1 }, false);
+      run(kind, { genreIds, page: 2 }, false);
+    }
+  }
+
+  for (const { list, keyword } of await Promise.all(jobs)) {
+    for (const [key, t] of matchTmdbInCatalog(catalog, list)) {
+      const genres = genresFromTmdbIds(t.genre_ids);
+      const prev = evidence.get(key);
+      if (prev) {
+        genres.forEach((g) => prev.genres.add(g));
+        prev.keyword ||= keyword;
+      } else {
+        evidence.set(key, { genres, keyword });
+      }
+    }
+  }
+  return evidence;
+}
+
+// --- Matching des mots-clés ------------------------------------------------------------
+
+/** Mots-clés prêts pour `searchText` (minuscules, sans accents). */
+const prepareTerms = (terms: readonly string[]) => [...new Set(terms.map(normalizeTerm).filter((t) => t.length >= 2))];
+
+/**
+ * Mot entier (avec pluriel simple) ; préfixe autorisé pour les mots longs
+ * (« spirituel » → « spirituelle ») sans que « god » attrape « godzilla ».
+ */
+function hasTerm(text: string, term: string): boolean {
+  if (!text) return false;
+  if (term.length >= 6) return text.includes(` ${term}`);
+  return text.includes(` ${term} `) || text.includes(` ${term}s `) || text.includes(` ${term}x `);
+}
+
+const countTerms = (text: string, terms: readonly string[]) => terms.reduce((n, t) => n + (hasTerm(text, t) ? 1 : 0), 0);
+
+interface ThemeRequirement {
+  label: string;
+  genre?: AiGenre;
+  terms: string[];
+}
+
+/** Thèmes à satisfaire (chacun) : mots-clés du dictionnaire, sinon ceux de l'IA. */
+function themeRequirements(f: AiFilters): ThemeRequirement[] {
+  const aiTerms = prepareTerms(f.searchTerms);
+  if (f.themes.length === 0) {
+    // Mots-clés sans thème ni genre ni acteur : ils deviennent l'unique critère.
+    const standalone = (aiTerms.length > 0 || f.tmdbKeywordQueries.length > 0) && f.includeGenres.length === 0 && !f.actorName;
+    return standalone ? [{ label: 'mots-clés', terms: aiTerms }] : [];
+  }
+  return f.themes.map((label) => ({ label, genre: themeGenre(label), terms: prepareTerms(themeTerms(label) ?? f.searchTerms) }));
+}
+
+// --- Films & séries ---------------------------------------------------------------------
+
+function filterMedia(
+  catalog: DiscoveryCatalog,
+  f: AiFilters,
+  actorKeys: Set<string> | null,
+  tmdb: Map<string, TmdbEvidence>,
+): DiscoveryItem[] {
   if (f.contentType === 'live') return [];
   const titleTokens = f.titleKeywords.flatMap(queryTokens);
+  const themes = themeRequirements(f);
+  const bonusTerms = prepareTerms(f.searchTerms);
   type Scored = { item: DiscoveryItem; score: number; rating: number };
   const scored: Scored[] = [];
+
   for (const item of catalog.items) {
+    // 1. Filtres durs (type, acteur, période, note, durée, titre).
     if (f.contentType === 'movie' && item.kind !== 'vod') continue;
     if (f.contentType === 'series' && item.kind !== 'series') continue;
     if (actorKeys && !actorKeys.has(item.key)) continue;
@@ -60,15 +196,55 @@ function filterMedia(catalog: DiscoveryCatalog, f: AiFilters, actorKeys: Set<str
     const rating = resolveRating(item.key, item.rating) ?? 0;
     if (f.minRating && rating < f.minRating) continue;
     if (f.maxDurationMinutes && item.durationMin && item.durationMin > f.maxDurationMinutes) continue;
-    if (titleTokens.length && !containsAll(searchText(item.title), titleTokens)) continue;
-    const genreText = searchText([...item.genres, item.categoryName].join(' '));
-    if (f.excludeGenres.some((g) => matchesGenre(genreText, g))) continue;
+    const title = searchText(item.title);
+    if (titleTokens.length && !containsAll(title, titleTokens)) continue;
+
+    // 2. Textes du titre : genres + catégorie IPTV, synopsis (fiche en cache si besoin).
+    const cached = getCachedDetails(item.key);
+    const genres = cached?.genres.length ? [...new Set([...item.genres, ...cached.genres])] : item.genres;
+    const genreText = searchText([...genres, item.categoryName].join(' '));
+    const category = searchText(item.categoryName);
+    const genresOnly = searchText(genres.join(' '));
+    const overview = searchText(item.overview ?? cached?.overview);
+    const evidence = tmdb.get(item.key);
+
+    // 3. Exclusions (genres locaux ou TMDB).
+    if (f.excludeGenres.some((g) => matchesGenre(genreText, g) || evidence?.genres.has(g))) continue;
+
     let score = 0;
+
+    // 4. Genres demandés : au moins un, sinon le titre est écarté.
     if (f.includeGenres.length) {
-      const hits = f.includeGenres.filter((g) => matchesGenre(genreText, g)).length;
+      const hits = f.includeGenres.filter((g) => matchesGenre(genreText, g) || evidence?.genres.has(g)).length;
       if (hits === 0) continue;
       score += hits * 10;
     }
+
+    // 5. Thèmes : CHACUN doit être retrouvé (mots-clés, genre équivalent ou mots-clés TMDB).
+    let themeMissing = false;
+    for (const theme of themes) {
+      const termScore = Math.min(
+        30,
+        countTerms(title, theme.terms) * 8 +
+          countTerms(category, theme.terms) * 5 +
+          countTerms(genresOnly, theme.terms) * 5 +
+          countTerms(overview, theme.terms) * 3,
+      );
+      const byGenre = !!theme.genre && (matchesGenre(genreText, theme.genre) || !!evidence?.genres.has(theme.genre));
+      const byTmdb = !!evidence?.keyword;
+      if (termScore === 0 && !byGenre && !byTmdb) {
+        themeMissing = true;
+        break;
+      }
+      score += termScore + (byTmdb ? 25 : 0) + (byGenre ? 6 : 0);
+    }
+    if (themeMissing) continue;
+
+    // 6. Bonus : autres synonymes fournis par l'IA, acteur, confirmation TMDB.
+    if (bonusTerms.length) score += Math.min(10, countTerms(`${title}${overview}`, bonusTerms) * 2);
+    if (actorKeys) score += 20;
+    if (evidence && !themes.length) score += 8;
+
     scored.push({ item, score, rating });
   }
   return scored
@@ -76,12 +252,15 @@ function filterMedia(catalog: DiscoveryCatalog, f: AiFilters, actorKeys: Set<str
     .map((s) => s.item);
 }
 
+// --- Chaînes en direct ---------------------------------------------------------------------
+
 function filterLive(channels: ChannelHit[], schedules: LiveSchedules | null, f: AiFilters): LiveMatch[] {
   if (!wantsLive(f)) return [];
   const epgTokens = f.epgKeywords.map(queryTokens).filter((t) => t.length > 0);
   const titleTokens = f.titleKeywords.flatMap(queryTokens);
   const genres = f.includeGenres;
-  const hasCriteria = genres.length > 0 || epgTokens.length > 0 || titleTokens.length > 0;
+  const themeTerms = [...new Set(themeRequirements(f).flatMap((t) => t.terms))];
+  const hasCriteria = genres.length > 0 || epgTokens.length > 0 || titleTokens.length > 0 || themeTerms.length > 0;
   const now = Date.now();
   const out: LiveMatch[] = [];
   for (const c of channels) {
@@ -112,6 +291,13 @@ function filterLive(channels: ChannelHit[], schedules: LiveSchedules | null, f: 
         score += 1;
       }
     }
+    if (themeTerms.length) {
+      const inProgramme = countTerms(programmeText, themeTerms);
+      const inChannel = countTerms(channelText, themeTerms);
+      score += inProgramme * 4 + inChannel * 2;
+      if (inProgramme && !via.includes('epg')) via.push('epg');
+      if (inChannel && !via.includes('category')) via.push('category');
+    }
     if (titleTokens.length) {
       score += 4;
       via.push('name');
@@ -129,12 +315,18 @@ export async function applyAiFilters(
   schedules: LiveSchedules | null,
   f: AiFilters,
 ): Promise<AiResults> {
-  const actorKeys = f.actorName && f.contentType !== 'live' ? await resolveActorKeys(catalog, f.actorName) : null;
-  const media = filterMedia(catalog, f, actorKeys);
+  const [actorKeys, tmdb] = await Promise.all([
+    f.actorName && f.contentType !== 'live' ? resolveActorKeys(catalog, f.actorName) : Promise.resolve(null),
+    crossWithTmdb(catalog, f).catch(() => new Map<string, TmdbEvidence>()),
+  ]);
+  const media = filterMedia(catalog, f, actorKeys, tmdb);
+  const movies = media.filter((m) => m.kind === 'vod').slice(0, MEDIA_LIMIT);
+  const series = media.filter((m) => m.kind === 'series').slice(0, MEDIA_LIMIT);
   return {
-    movies: media.filter((m) => m.kind === 'vod').slice(0, MEDIA_LIMIT),
-    series: media.filter((m) => m.kind === 'series').slice(0, MEDIA_LIMIT),
+    movies,
+    series,
     channels: filterLive(channels, schedules, f),
     actorNotFound: !!actorKeys && actorKeys.size === 0,
+    tmdbConfirmed: [...movies, ...series].filter((m) => tmdb.has(m.key)).length,
   };
 }

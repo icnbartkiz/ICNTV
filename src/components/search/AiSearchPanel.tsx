@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Focusable } from '@/components/Focusable';
 import { LoadingView } from '@/components/StateViews';
@@ -8,7 +8,8 @@ import { CHANNEL_ROW_HEIGHT, ChannelRow } from '@/components/live/ChannelRow';
 import { nowBadge, playLiveMatch } from '@/components/live/LiveQuickSearch';
 import {
   AI_GENRE_LABELS,
-  contentTypeLabel,
+  contentTypeShortLabel,
+  criteriaSummary,
   describeFilters,
   formatMinutes,
   isEmptyFilters,
@@ -22,6 +23,7 @@ import {
   useAiSearchStore,
   type AiStatus,
 } from '@/services/ai/aiSearchStore';
+import { removeTheme } from '@/services/ai/aiThemes';
 import { applyAiFilters, wantsLive, type AiResults } from '@/services/ai/applyAiFilters';
 import { getDetails, type DiscoveryItem } from '@/services/discovery';
 import { loadLiveSchedules, type LiveSchedules } from '@/services/liveSearch';
@@ -36,7 +38,10 @@ export const AI_EXAMPLES = [
   'Une comédie familiale sans horreur',
   'Une chaîne de sport ou d’infos en direct',
   'Un film avec Denzel Washington',
+  'Un film historique qui parle de religion',
 ];
+
+const MAX_SHOWN_TERMS = 12;
 
 const SECTION_LIMIT = 20;
 const TYPE_CYCLE: AiContentType[] = ['all', 'movie', 'series', 'live'];
@@ -127,7 +132,7 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
     ? [
         {
           key: 'type',
-          label: `🎯 ${contentTypeLabel(filters.contentType)}`,
+          label: `🎯 ${contentTypeShortLabel(filters.contentType)}`,
           removable: false,
           onPress: () =>
             update({ contentType: TYPE_CYCLE[(TYPE_CYCLE.indexOf(filters.contentType) + 1) % TYPE_CYCLE.length] }),
@@ -138,9 +143,15 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
           removable: true,
           onPress: () => update({ includeGenres: filters.includeGenres.filter((x) => x !== g) }),
         })),
+        ...filters.themes.map((t) => ({
+          key: `theme:${t}`,
+          label: `💡 Thème : ${t}`,
+          removable: true,
+          onPress: () => update(removeTheme(filters, t)),
+        })),
         ...filters.excludeGenres.map((g) => ({
           key: `out:${g}`,
-          label: `🚫 Sans ${AI_GENRE_LABELS[g].toLowerCase()}`,
+          label: `🚫 Sans ${AI_GENRE_LABELS[g]}`,
           removable: true,
           onPress: () => update({ excludeGenres: filters.excludeGenres.filter((x) => x !== g) }),
         })),
@@ -220,18 +231,7 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
           containerStyle={isTV ? styles.inputFlex : undefined}
           accessibilityLabel="Recherche IA en langage naturel. Dictée vocale possible avec le micro du clavier ou de la télécommande."
         />
-        <Focusable
-            onPress={() => submit(text)}
-            focusScale={1.04}
-            accessibilityLabel="Lancer la recherche IA"
-            style={[styles.action, styles.actionPrimary, styles.launch]}
-          >
-            {busy ? (
-              <ActivityIndicator color={colors.text} />
-            ) : (
-              <Text style={styles.launchText}>✨ Lancer la recherche IA</Text>
-            )}
-          </Focusable>
+        <LaunchButton isTV={isTV} busy={busy} onPress={() => submit(text)} />
       </View>
       <Text style={styles.micHint}>🎤 Dictée vocale : touche micro de la télécommande ou du clavier.</Text>
 
@@ -287,6 +287,12 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
                 </Focusable>
               ))}
             </View>
+            {filters.searchTerms.length > 0 ? (
+              <Text style={styles.muted} numberOfLines={2}>
+                🔎 Mots-clés : {filters.searchTerms.slice(0, MAX_SHOWN_TERMS).join(', ')}
+                {filters.searchTerms.length > MAX_SHOWN_TERMS ? '…' : ''}
+              </Text>
+            ) : null}
 
             {!sources ? (
               <LoadingView label="Préparation du catalogue…" />
@@ -298,10 +304,20 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
                   <Text style={styles.warning}>Aucun titre avec {filters.actorName} dans vos playlists.</Text>
                 ) : null}
                 {total === 0 ? (
+                  <View style={styles.empty}>
+                    <Text style={styles.emptyText}>
+                      {isEmptyFilters(filters)
+                        ? 'Aucun critère : reformulez votre demande.'
+                        : `Aucun titre correspondant trouvé dans vos playlists pour : ${criteriaSummary(filters)}`}
+                    </Text>
+                    {!isEmptyFilters(filters) ? (
+                      <Text style={styles.muted}>Retirez une puce ci-dessus pour élargir la recherche.</Text>
+                    ) : null}
+                  </View>
+                ) : results.tmdbConfirmed ? (
                   <Text style={styles.muted}>
-                    {isEmptyFilters(filters)
-                      ? 'Aucun critère : reformulez votre demande.'
-                      : 'Aucun résultat dans vos playlists. Retirez un critère pour élargir la recherche.'}
+                    🔗 {results.tmdbConfirmed} titre{results.tmdbConfirmed > 1 ? 's' : ''} confirmé
+                    {results.tmdbConfirmed > 1 ? 's' : ''} par TMDB
                   </Text>
                 ) : null}
 
@@ -342,6 +358,48 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
           </>
         ) : null}
       </ScrollView>
+    </View>
+  );
+}
+
+/**
+ * Bouton « Lancer la recherche IA ».
+ * - TV : `Focusable` (halo de focus D-Pad).
+ * - Mobile : l'ombre est portée par une vue externe opaque et arrondie
+ *   (`elevation` Android, `shadow*` iOS) ; seul le `Pressable` interne coupe
+ *   son contenu (`overflow: 'hidden'`, ripple compris). L'ombre épouse ainsi
+ *   les coins arrondis, sans rectangle ni décalage.
+ */
+function LaunchButton({ isTV, busy, onPress }: { isTV: boolean; busy: boolean; onPress: () => void }) {
+  const content = busy ? (
+    <ActivityIndicator color={colors.text} />
+  ) : (
+    <Text style={styles.launchText}>✨ Lancer la recherche IA</Text>
+  );
+  if (isTV || Platform.isTV) {
+    return (
+      <Focusable
+        onPress={onPress}
+        focusScale={1.04}
+        accessibilityLabel="Lancer la recherche IA"
+        style={[styles.action, styles.actionPrimary, styles.launch]}
+      >
+        {content}
+      </Focusable>
+    );
+  }
+  return (
+    <View style={styles.launchShadow}>
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel="Lancer la recherche IA"
+        accessibilityState={{ busy }}
+        android_ripple={{ color: 'rgba(255,255,255,0.22)' }}
+        style={({ pressed }) => [styles.launchInner, pressed && Platform.OS === 'ios' && styles.launchPressed]}
+      >
+        {content}
+      </Pressable>
     </View>
   );
 }
@@ -393,6 +451,10 @@ function MediaResult({ item, onPlay }: { item: DiscoveryItem; onPlay: () => void
   );
 }
 
+const LAUNCH_RADIUS = 12;
+/** Primaire assombri (retour visuel iOS : le ripple n'existe que sur Android). */
+const LAUNCH_PRESSED = '#4338CA';
+
 const styles = StyleSheet.create({
   root: {
     flex: 1,
@@ -422,6 +484,41 @@ const styles = StyleSheet.create({
   launch: {
     minHeight: 50,
     paddingHorizontal: 20,
+  },
+  /** Mobile : porteur de l'ombre, opaque et arrondi, sans `overflow`. */
+  launchShadow: {
+    borderRadius: LAUNCH_RADIUS,
+    backgroundColor: colors.primary,
+    elevation: 6,
+    shadowColor: colors.primary,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.45,
+    shadowRadius: 10,
+  },
+  /** Mobile : surface pressable, seule à couper son contenu. */
+  launchInner: {
+    minHeight: 50,
+    paddingHorizontal: 20,
+    borderRadius: LAUNCH_RADIUS,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.primary,
+  },
+  launchPressed: {
+    backgroundColor: LAUNCH_PRESSED,
+  },
+  empty: {
+    gap: 4,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: colors.surface,
+  },
+  emptyText: {
+    color: colors.text,
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '600',
   },
   launchText: {
     color: colors.text,

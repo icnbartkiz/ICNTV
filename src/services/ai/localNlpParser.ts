@@ -2,9 +2,11 @@
  * Parseur de langage naturel local (français, hors-ligne) : repli quand l'IA
  * est injoignable (pas de réseau, quota, clé refusée). Produit les mêmes filtres
  * que Gemini à partir de règles : négations, périodes, notes, durées, acteurs,
+ * thèmes (religion, espace, guerre…) avec leurs mots-clés et requêtes TMDB,
  * intentions « TV en direct ».
  */
 import { describeFilters, EMPTY_AI_FILTERS, type AiContentType, type AiFilters, type AiGenre } from './aiFilters';
+import { completeThemes, themesIn } from './aiThemes';
 
 /** Minuscules, sans accents, apostrophes et ponctuation → espaces. */
 function plain(value: string): string {
@@ -149,7 +151,16 @@ function parseTitles(original: string): string[] {
 /** Traduit une phrase en filtres, sans réseau. */
 export function parseNaturalQuery(input: string, now = new Date().getFullYear()): AiFilters {
   const text = plain(input);
-  const filters: AiFilters = { ...EMPTY_AI_FILTERS, includeGenres: [], excludeGenres: [], epgKeywords: [], titleKeywords: [] };
+  let filters: AiFilters = {
+    ...EMPTY_AI_FILTERS,
+    includeGenres: [],
+    excludeGenres: [],
+    epgKeywords: [],
+    titleKeywords: [],
+    themes: [],
+    searchTerms: [],
+    tmdbKeywordQueries: [],
+  };
 
   // 1. Négations : leurs genres sont exclus, puis retirés du texte analysé.
   let positive = text;
@@ -168,6 +179,9 @@ export function parseNaturalQuery(input: string, now = new Date().getFullYear())
   if (filters.includeGenres.includes('family') && filters.includeGenres.includes('kids') && !/ (chaine|tv|direct)/.test(positive)) {
     filters.includeGenres = filters.includeGenres.filter((g) => g !== 'kids');
   }
+
+  // 2 bis. Thèmes (religion, espace, guerre…) : mots-clés et requêtes TMDB via le dictionnaire.
+  filters.themes = themesIn(positive).map((t) => t.label);
 
   // 3. Type de contenu.
   let type: AiContentType = 'all';
@@ -196,6 +210,7 @@ export function parseNaturalQuery(input: string, now = new Date().getFullYear())
   filters.actorName = type === 'live' ? null : parseActor(input);
   filters.titleKeywords = parseTitles(input);
 
+  filters = completeThemes(filters);
   filters.explanation = `Compris (hors-ligne) : ${describeFilters(filters)}.`;
   return filters;
 }

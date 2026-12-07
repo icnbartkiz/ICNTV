@@ -506,3 +506,45 @@ export async function getTmdbRecommendations(kind: 'movie' | 'tv', id: number): 
   });
   return (results ?? []).map((r) => ({ ...r, media_type: kind }));
 }
+
+// --- Mots-clés & découverte thématique (recherche IA) ----------------------------
+
+export interface TmdbKeyword {
+  id: number;
+  name: string;
+}
+
+/**
+ * Mots-clés TMDB pour une requête courte en anglais (`/search/keyword`) :
+ * l'éventuelle correspondance exacte d'abord, puis les plus proches.
+ */
+export async function searchTmdbKeywords(query: string, limit = 2): Promise<TmdbKeyword[]> {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const { results } = await request<{ results?: TmdbKeyword[] }>('/search/keyword', { query: q, page: 1 });
+  const list = results ?? [];
+  const exact = list.filter((k) => k.name.toLowerCase() === q);
+  const close = list.filter((k) => k.name.toLowerCase() !== q && k.name.toLowerCase().includes(q));
+  return [...exact, ...close].slice(0, limit);
+}
+
+export interface TmdbDiscoverParams {
+  /** Identifiants de mots-clés, combinés en OU. */
+  keywordIds?: number[];
+  /** Identifiants de genres, combinés en ET. */
+  genreIds?: number[];
+  page?: number;
+}
+
+/** `/discover/movie` ou `/discover/tv` (FR, titres VO inclus), triés par popularité. */
+export async function discoverTmdb(kind: 'movie' | 'tv', params: TmdbDiscoverParams): Promise<TmdbListItem[]> {
+  const { results } = await request<{ results?: TmdbListItem[] }>(`/discover/${kind}`, {
+    language: LANGUAGE,
+    sort_by: 'popularity.desc',
+    include_adult: 'false',
+    page: params.page ?? 1,
+    with_keywords: params.keywordIds?.length ? params.keywordIds.join('|') : undefined,
+    with_genres: params.genreIds?.length ? params.genreIds.join(',') : undefined,
+  });
+  return (results ?? []).map((r) => ({ ...r, media_type: kind }));
+}

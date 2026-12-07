@@ -11,7 +11,8 @@
  *   Un modèle en échec (404, délai, 5xx) est ignoré 10 min pour rester rapide.
  */
 import { createTimeoutSignal, NetworkError, toNetworkError } from '../http';
-import { AI_GENRES, isEmptyFilters, sanitizeAiFilters, type AiFilters } from './aiFilters';
+import { AI_GENRE_LABELS, AI_GENRES, isEmptyFilters, sanitizeAiFilters, type AiFilters } from './aiFilters';
+import { completeThemes } from './aiThemes';
 import { parseNaturalQuery } from './localNlpParser';
 import { aiKeyStore } from '@/storage/secureStore';
 
@@ -75,11 +76,16 @@ export async function setAiApiKey(key: string | null) {
 
 // --- Appel Gemini ----------------------------------------------------------------------
 
+const GENRE_GLOSSARY = AI_GENRES.map((g) => `${g} (${AI_GENRE_LABELS[g]})`).join(', ');
+
 const SYSTEM_PROMPT = `Tu es le moteur de recherche de l'application IPTV ICNTV (films, séries, chaînes TV en direct avec guide EPG).
-Traduis la demande de l'utilisateur (souvent en français, parfois dictée à la voix) en filtres JSON stricts.
+Traduis la demande de l'utilisateur (souvent en français, parfois dictée à la voix) en filtres JSON stricts. Ces filtres servent à un matching STRICT dans le catalogue de l'utilisateur : n'invente aucun critère absent de la demande.
 Règles :
-- contentType : "movie", "series", "live" (chaîne TV, direct, match, info, JT, en ce moment) ou "all" si rien n'est précisé.
-- includeGenres / excludeGenres : uniquement parmi ${AI_GENRES.join(', ')}. Les négations (« sans », « pas de », « évite ») vont dans excludeGenres. « Qui fait peur » = horror.
+- contentType : "movie" (film), "series" (série), "live" (chaîne TV, direct, match, info, JT, en ce moment) ou "all" si rien n'est précisé.
+- includeGenres / excludeGenres : identifiants de genres TMDB normalisés, uniquement parmi : ${GENRE_GLOSSARY}. « historique » = history ; « qui fait peur » = horror. Les négations (« sans », « pas de », « évite ») vont dans excludeGenres. Si la demande porte sur un thème narratif (religion, histoire, guerre…) sans parler de musique, ajoute "music" dans excludeGenres pour écarter concerts et clips.
+- themes : sujets explicites de la demande, en français, majuscule initiale, 0 à 3 éléments (ex. « un film historique qui parle de religion » → ["Religion", "Histoire"] ; « un film sur l'espace » → ["Espace"]). [] si la demande ne cite aucun sujet.
+- searchTerms : si themes est non vide, 8 à 12 mots-clés et synonymes en minuscules, en français ET en anglais, susceptibles d'apparaître dans un titre, un nom de catégorie ou un synopsis (ex. religion → "religion", "religieux", "foi", "dieu", "église", "prêtre", "moine", "pape", "bible", "coran", "islam", "chrétien", "juif", "prophète", "spirituel", "monastère", "croisade", "faith", "church", "god", "priest"). Sinon [].
+- tmdbKeywordQueries : si themes est non vide, 1 à 3 mots-clés TMDB courts en anglais (ex. ["religion", "faith", "christianity"] ou ["islam"]). Sinon [].
 - actorName : nom complet d'un acteur ou réalisateur cité, sinon null. Corrige l'orthographe si elle est évidente.
 - yearMin / yearMax : années (ex. « récent » = ${new Date().getFullYear() - 3} au minimum ; « années 90 » = 1990–1999 ; « ancien / classique » = yearMax 1999), sinon null.
 - minRating : note minimale sur 10 (« bien noté » = 7, « excellent / chef-d'œuvre » = 7.5), sinon null.
@@ -95,6 +101,9 @@ const RESPONSE_SCHEMA = {
     contentType: { type: 'STRING', enum: ['all', 'movie', 'series', 'live'] },
     includeGenres: { type: 'ARRAY', items: { type: 'STRING', enum: [...AI_GENRES] } },
     excludeGenres: { type: 'ARRAY', items: { type: 'STRING', enum: [...AI_GENRES] } },
+    themes: { type: 'ARRAY', items: { type: 'STRING' } },
+    searchTerms: { type: 'ARRAY', items: { type: 'STRING' } },
+    tmdbKeywordQueries: { type: 'ARRAY', items: { type: 'STRING' } },
     actorName: { type: 'STRING', nullable: true },
     yearMin: { type: 'INTEGER', nullable: true },
     yearMax: { type: 'INTEGER', nullable: true },
@@ -104,7 +113,33 @@ const RESPONSE_SCHEMA = {
     titleKeywords: { type: 'ARRAY', items: { type: 'STRING' } },
     explanation: { type: 'STRING' },
   },
-  required: ['contentType', 'includeGenres', 'excludeGenres', 'epgKeywords', 'titleKeywords', 'explanation'],
+  required: [
+    'contentType',
+    'includeGenres',
+    'excludeGenres',
+    'themes',
+    'searchTerms',
+    'tmdbKeywordQueries',
+    'epgKeywords',
+    'titleKeywords',
+    'explanation',
+  ],
+  propertyOrdering: [
+    'contentType',
+    'includeGenres',
+    'excludeGenres',
+    'themes',
+    'searchTerms',
+    'tmdbKeywordQueries',
+    'actorName',
+    'yearMin',
+    'yearMax',
+    'minRating',
+    'maxDurationMinutes',
+    'epgKeywords',
+    'titleKeywords',
+    'explanation',
+  ],
 } as const;
 
 interface GeminiResponse {
@@ -186,7 +221,9 @@ export async function interpretQuery(query: string, signal?: AbortSignal): Promi
   let lastError = 'IA injoignable.';
   for (const model of modelOrder()) {
     try {
-      const filters = sanitizeAiFilters(parseJson(await generate(model, key, body, signal)));
+      const raw = sanitizeAiFilters(parseJson(await generate(model, key, body, signal)));
+      // Thème oublié par l'IA mais reconnu par le dictionnaire local (religion, espace…) : on le garde.
+      const filters = completeThemes(raw.themes.length ? raw : { ...raw, themes: parseNaturalQuery(text).themes });
       if (isEmptyFilters(filters)) {
         // Rien d'exploitable : le parseur local tente sa chance.
         const local = parseNaturalQuery(text);

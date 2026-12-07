@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { BackHandler, Platform, StyleSheet, Text, ToastAndroid, View } from 'react-native';
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Focusable } from '@/components/Focusable';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
@@ -27,15 +28,15 @@ const ITEMS: Record<TabName, NavItem> = {
   settings: { name: 'settings', icon: '⚙️', label: 'Paramètres', short: 'Réglages' },
 };
 
-/** Mobile : 5 destinations clés (Playlists / Paramètres sont en haut à droite). */
-const MOBILE_ORDER: TabName[] = ['home', 'live', 'movies', 'series', 'search'];
+/** Mobile : toutes les destinations, libellés courts (même ordre que le rail TV). */
+const MOBILE_ORDER: TabName[] = ['home', 'search', 'live', 'movies', 'series', 'playlists', 'settings'];
 /** Android TV : rail latéral complet. */
 const TV_ORDER: TabName[] = ['home', 'search', 'live', 'movies', 'series', 'playlists', 'settings'];
 
 /** Largeur fixe et permanente du rail TV : aucun re-layout au focus. */
 const RAIL_WIDTH = 84;
 const EXIT_DELAY_MS = 2000;
-interface AppNavBarProps extends BottomTabBarProps {
+interface AppNavBarProps extends Omit<BottomTabBarProps, 'insets'> {
   isTV: boolean;
   /** Les onglets sont l'écran affiché (pas de fiche / lecteur par-dessus). */
   active: boolean;
@@ -47,8 +48,10 @@ interface AppNavBarProps extends BottomTabBarProps {
  * le bouton Retour sur les onglets : onglet précédent, puis « À la une », puis
  * « Appuyez encore pour quitter ».
  */
-export function AppNavBar({ state, emitter, navigateToTab, insets, isTV, active }: AppNavBarProps) {
+export function AppNavBar({ state, emitter, navigateToTab, isTV, active }: AppNavBarProps) {
   const { activeProfile, signOut } = useProfiles();
+  // Encoche / barre de gestes ou boutons système Android (edge-to-edge).
+  const insets = useSafeAreaInsets();
   const current = state.routes[state.index]?.name as TabName;
   const history = useRef<TabName[]>([]);
   const lastBackAt = useRef(0);
@@ -100,7 +103,10 @@ export function AppNavBar({ state, emitter, navigateToTab, insets, isTV, active 
   return isTV ? (
     <TvRail current={current} onSelect={goTo} onProfile={signOut} profileAvatar={activeProfile?.avatar} profileName={activeProfile?.name} />
   ) : (
-    <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 6) }]}>
+    <View
+      accessibilityRole="tablist"
+      style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 6), paddingLeft: insets.left, paddingRight: insets.right }]}
+    >
       {MOBILE_ORDER.map((name) => {
         const item = ITEMS[name];
         const selected = current === name;
@@ -115,8 +121,13 @@ export function AppNavBar({ state, emitter, navigateToTab, insets, isTV, active 
             style={styles.bottomItem}
           >
             <Text style={[styles.bottomIcon, !selected && styles.dimmed]}>{item.icon}</Text>
-            <Text style={[styles.bottomLabel, selected && styles.bottomLabelActive]} numberOfLines={1}>
-              {item.label}
+            <Text
+              style={[styles.bottomLabel, selected && styles.bottomLabelActive]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
+              {item.short}
             </Text>
             {selected ? <View style={styles.bottomIndicator} /> : null}
           </Focusable>
@@ -224,6 +235,8 @@ const styles = StyleSheet.create({
   },
   bottomItem: {
     flex: 1,
+    minWidth: 0,
+    minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 4,
@@ -234,6 +247,8 @@ const styles = StyleSheet.create({
     fontSize: 20,
   },
   bottomLabel: {
+    alignSelf: 'stretch',
+    textAlign: 'center',
     color: colors.textMuted,
     fontSize: 11,
     fontWeight: '600',

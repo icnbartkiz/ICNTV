@@ -214,11 +214,20 @@ export function getDetails(d: Pick<DiscoveryItem, 'key' | 'playlist' | 'item'>):
         : getMovieDetails(d.playlist, d.item);
     detailsCache.set(d.key, pending);
     pending
-      .then((details) => details.enriched && rememberTmdbRating(d.key, details.rating))
+      .then((details) => {
+        resolvedDetails.set(d.key, details);
+        if (details.enriched) rememberTmdbRating(d.key, details.rating);
+      })
       .catch(() => detailsCache.delete(d.key));
   }
   return pending;
 }
+
+/** Fiches déjà chargées pendant la session (lecture synchrone, sans réseau). */
+const resolvedDetails = new Map<string, MediaDetails | SeriesDetails>();
+
+/** Fiche en cache (synopsis, genres TMDB…), ou `undefined` si jamais ouverte. */
+export const getCachedDetails = (key: string): MediaDetails | SeriesDetails | undefined => resolvedDetails.get(key);
 
 /** Complète un élément avec sa fiche (backdrop, synopsis, durée, genres, note…). */
 export function withDetails(item: DiscoveryItem, details: MediaDetails): DiscoveryItem {
@@ -255,6 +264,23 @@ function fromTmdb(item: DiscoveryItem, t: TmdbListItem): DiscoveryItem {
     tmdbId: t.id,
     moods: genres.length > 0 ? moodsOf(genres, item.categoryName) : item.moods,
   };
+}
+
+/**
+ * Croise une liste TMDB avec TOUTES les playlists autorisées : clé du titre
+ * local → élément TMDB correspondant (ID TMDB, sinon titre FR / VO + année).
+ */
+export function matchTmdbInCatalog(catalog: DiscoveryCatalog, list: TmdbListItem[]): Map<string, TmdbListItem> {
+  const out = new Map<string, TmdbListItem>();
+  for (const t of list) {
+    for (const [playlistId, index] of catalog.indexes) {
+      const match = matchCredit(index, t);
+      if (!match) continue;
+      const key = itemKey(playlistId, match.kind, match.item.id);
+      if (catalog.byKey.has(key) && !out.has(key)) out.set(key, t);
+    }
+  }
+  return out;
 }
 
 /** Éléments TMDB présents dans le catalogue autorisé, dans l'ordre de la liste. */
