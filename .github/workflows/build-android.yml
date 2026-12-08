@@ -6,6 +6,8 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    env:
+      APK_PATH: android/app/build/outputs/apk/release/app-release.apk
     steps:
       - uses: actions/checkout@v4
 
@@ -29,6 +31,75 @@ jobs:
           EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
         run: npx expo prebuild --platform android --clean
 
+      # Le build Release doit être signé pour s'installer sur téléphone et Android TV :
+      # on signe avec le debug.keystore standard Android (mot de passe « android »).
+      - name: Configurer la signature Release (debug.keystore)
+        run: |
+          set -euo pipefail
+          KEYSTORE=android/app/debug.keystore
+          if [ ! -f "$KEYSTORE" ]; then
+            echo "debug.keystore absent : génération du keystore de debug standard."
+            keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey \
+              -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          python3 - <<'PY'
+          import re, sys
+
+          path = 'android/app/build.gradle'
+          src = open(path, encoding='utf-8').read()
+
+          def block(text, start_pattern, start=0):
+              """(début, fin) du bloc { ... } qui suit start_pattern, ou None."""
+              m = re.compile(start_pattern).search(text, start)
+              if not m:
+                  return None
+              open_brace = text.index('{', m.start())
+              depth = 0
+              for i in range(open_brace, len(text)):
+                  if text[i] == '{':
+                      depth += 1
+                  elif text[i] == '}':
+                      depth -= 1
+                      if depth == 0:
+                          return m.start(), open_brace, i
+              sys.exit('build.gradle : accolades déséquilibrées')
+
+          # 1. signingConfigs { debug { ... } } doit exister.
+          signing = block(src, r'\bsigningConfigs\s*\{')
+          if signing is None:
+              android = block(src, r'(?m)^android\s*\{')
+              if android is None:
+                  sys.exit('build.gradle : bloc android { } introuvable')
+              insert = (
+                  "\n    signingConfigs {\n        debug {\n"
+                  "            storeFile file('debug.keystore')\n            storePassword 'android'\n"
+                  "            keyAlias 'androiddebugkey'\n            keyPassword 'android'\n        }\n    }\n"
+              )
+              src = src[: android[1] + 1] + insert + src[android[1] + 1 :]
+              print('signingConfigs.debug ajouté.')
+          elif not re.search(r'\bdebug\s*\{', src[signing[1] : signing[2]]):
+              sys.exit('build.gradle : signingConfigs sans configuration debug')
+
+          # 2. buildTypes { release { signingConfig ... } }
+          build_types = block(src, r'\bbuildTypes\s*\{')
+          if build_types is None:
+              sys.exit('build.gradle : bloc buildTypes { } introuvable')
+          release = block(src, r'\brelease\s*\{', build_types[1])
+          if release is None or release[0] > build_types[2]:
+              sys.exit('build.gradle : bloc buildTypes.release { } introuvable')
+          body = src[release[1] + 1 : release[2]]
+          if re.search(r'\bsigningConfig\b', body):
+              print('signingConfig déjà défini pour release :', re.search(r'signingConfig\s+[^\n]+', body).group(0))
+          else:
+              src = src[: release[1] + 1] + '\n            signingConfig signingConfigs.debug' + src[release[1] + 1 :]
+              print('signingConfig signingConfigs.debug ajouté à buildTypes.release.')
+
+          open(path, 'w', encoding='utf-8').write(src)
+          PY
+          echo "--- buildTypes de android/app/build.gradle ---"
+          sed -n '/buildTypes {/,/^    }/p' android/app/build.gradle
+
       - name: Compiler l'APK Release
         env:
           EXPO_PUBLIC_AI_API_KEY: ${{ secrets.EXPO_PUBLIC_AI_API_KEY }}
@@ -39,8 +110,27 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease
 
+      - name: Vérifier la signature de l'APK
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
+          echo "build-tools utilisés : $BUILD_TOOLS"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK_PATH"
+
+      - name: Vérifier le contenu de l'APK
+        run: |
+          set -euo pipefail
+          unzip -l "$APK_PATH" > apk-content.txt
+          grep -E "index.android.bundle|classes.dex|lib/" apk-content.txt | head -n 30 || true
+          grep -q "assets/index.android.bundle" apk-content.txt || { echo "::error::index.android.bundle absent de l'APK"; exit 1; }
+          grep -q "classes.dex" apk-content.txt || { echo "::error::classes.dex absent de l'APK"; exit 1; }
+          for abi in arm64-v8a armeabi-v7a; do
+            grep -q "lib/$abi/" apk-content.txt || { echo "::error::bibliothèques natives $abi absentes"; exit 1; }
+            echo "OK : lib/$abi présent ($(grep -c "lib/$abi/" apk-content.txt) fichiers .so)"
+          done
+
       - name: Publier l'APK en téléchargement
         uses: actions/upload-artifact@v4
         with:
           name: icntv-android-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: ${{ env.APK_PATH }}
