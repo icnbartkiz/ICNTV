@@ -7,7 +7,11 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "ICNTV recherche les Chromecast et Smart TV de votre réseau Wi-Fi pour y diffuser vos vidéos.",
+        "NSBonjourServices": ["_googlecast._tcp", "_CC1AD845._googlecast._tcp"]
+      }
     },
     "android": {
       "package": "com.monapp.tvmobile",
@@ -16,7 +20,13 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0B0F19"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.ACCESS_WIFI_STATE",
+        "android.permission.CHANGE_WIFI_MULTICAST_STATE"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -49,6 +59,13 @@
           "imageWidth": 200,
           "resizeMode": "contain",
           "backgroundColor": "#0B0F19"
+        }
+      ],
+      [
+        "react-native-google-cast",
+        {
+          "receiverAppId": "CC1AD845",
+          "expandedController": false
         }
       ]
     ],

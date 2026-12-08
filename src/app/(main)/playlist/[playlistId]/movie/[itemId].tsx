@@ -3,7 +3,7 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
 import { Button } from '@/components/Button';
-import { CastButton } from '@/components/cast/CastSheet';
+import { CastButton } from '@/components/cast/CastDeviceModal';
 import { CastRow } from '@/components/media/CastRow';
 import { MediaHero } from '@/components/media/MediaHero';
 import { TrailerModal } from '@/components/media/TrailerModal';
@@ -116,6 +116,8 @@ export default function MovieDetailScreen() {
       title: details?.title ?? p.name,
       params: playerParams(false),
       positionSeconds: resumePosition(progress),
+      posterUrl: details?.poster ?? (p.logo || undefined),
+      durationSeconds: details?.durationMin ? details.durationMin * 60 : undefined,
     };
   };
 

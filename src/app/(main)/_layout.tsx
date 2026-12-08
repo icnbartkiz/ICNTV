@@ -1,6 +1,9 @@
-import { Stack } from 'expo-router';
+import { View } from 'react-native';
+import { Stack, usePathname } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useProfiles } from '@/context/ProfileContext';
+import { CastMiniBar } from '@/components/cast/CastDeviceModal';
 import { useCastReceiver } from '@/hooks/useCastReceiver';
 import { colors } from '@/theme';
 
@@ -14,27 +17,33 @@ export default function MainLayout() {
   const { activeProfile } = useProfiles();
   // Android TV : lecture envoyée depuis un téléphone du foyer (📡 Caster).
   useCastReceiver();
+  const pathname = usePathname();
+  const insets = useSafeAreaInsets();
   if (!activeProfile) return null;
 
   return (
-    <Stack
-      screenOptions={{
-        headerStyle: { backgroundColor: colors.background },
-        headerTintColor: colors.text,
-        headerTitleStyle: { fontWeight: '700' },
-        contentStyle: { backgroundColor: colors.background },
-      }}
-    >
-      {/* Destinations principales (barre inférieure mobile / rail latéral TV). */}
-      <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'ICNTV' }} />
-      <Stack.Screen name="playlist/add" options={{ title: 'Ajouter une playlist' }} />
-      <Stack.Screen name="playlist/[playlistId]/index" options={{ title: 'Playlist' }} />
-      <Stack.Screen name="playlist/[playlistId]/category" options={{ title: 'Catégorie' }} />
-      <Stack.Screen name="playlist/[playlistId]/edit" options={{ title: 'Modifier la playlist' }} />
-      <Stack.Screen name="playlist/[playlistId]/movie/[itemId]" options={{ title: 'Film' }} />
-      <Stack.Screen name="playlist/[playlistId]/series/[itemId]" options={{ title: 'Série' }} />
-      <Stack.Screen name="playlist/[playlistId]/actor" options={{ title: 'Acteur' }} />
-      <Stack.Screen name="player" options={{ headerShown: false }} />
-    </Stack>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <Stack
+        screenOptions={{
+          headerStyle: { backgroundColor: colors.background },
+          headerTintColor: colors.text,
+          headerTitleStyle: { fontWeight: '700' },
+          contentStyle: { backgroundColor: colors.background },
+        }}
+      >
+        {/* Destinations principales (barre inférieure mobile / rail latéral TV). */}
+        <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'ICNTV' }} />
+        <Stack.Screen name="playlist/add" options={{ title: 'Ajouter une playlist' }} />
+        <Stack.Screen name="playlist/[playlistId]/index" options={{ title: 'Playlist' }} />
+        <Stack.Screen name="playlist/[playlistId]/category" options={{ title: 'Catégorie' }} />
+        <Stack.Screen name="playlist/[playlistId]/edit" options={{ title: 'Modifier la playlist' }} />
+        <Stack.Screen name="playlist/[playlistId]/movie/[itemId]" options={{ title: 'Film' }} />
+        <Stack.Screen name="playlist/[playlistId]/series/[itemId]" options={{ title: 'Série' }} />
+        <Stack.Screen name="playlist/[playlistId]/actor" options={{ title: 'Acteur' }} />
+        <Stack.Screen name="player" options={{ headerShown: false }} />
+      </Stack>
+      {/* Mobile : mini-contrôleur de diffusion (Chromecast, DLNA, TV ICNTV), au-dessus de la barre d'onglets. */}
+      {pathname !== '/player' ? <CastMiniBar bottomOffset={insets.bottom + 74} /> : null}
+    </View>
   );
 }

@@ -24,7 +24,7 @@ import { SeekBar, SeekHud, useTvSeekAccumulator } from './player/SeekBar';
 import { TracksPanel } from './player/TracksPanel';
 import { effectiveDuration, formatClock, playerControls } from './player/playerControls';
 import { useDeviceType } from '@/hooks/useDeviceType';
-import { onCastIncoming } from '@/services/cast/castService';
+import { onCastCommand, onCastIncoming } from '@/services/cast/castService';
 import type { PlayerNotice } from '@/hooks/useStreamPlayer';
 import { colors } from '@/theme';
 import type { EpgProgramme } from '@/types/models';
@@ -89,6 +89,32 @@ export function VideoPlayer(props: VideoPlayerProps) {
       onCastIncoming(() => {
         player.pause();
         exitRef.current?.();
+      }),
+    [player],
+  );
+  // Pilotage depuis le téléphone (mini-contrôleur « Ma TV ICNTV ») : lecteur plein écran uniquement.
+  useEffect(
+    () =>
+      onCastCommand((command) => {
+        if (!exitRef.current) return;
+        switch (command.action) {
+          case 'play':
+            player.play();
+            return;
+          case 'pause':
+            player.pause();
+            return;
+          case 'seek':
+            playerControls.seekTo(player, command.value);
+            return;
+          case 'volume':
+            playerControls.setVolume(player, Math.min(1, Math.max(0, command.value)));
+            return;
+          case 'stop':
+            player.pause();
+            exitRef.current();
+            return;
+        }
       }),
     [player],
   );

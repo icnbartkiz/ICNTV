@@ -4,7 +4,7 @@ import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router
 import { Image } from 'expo-image';
 
 import { Button } from '@/components/Button';
-import { CastButton } from '@/components/cast/CastSheet';
+import { CastButton } from '@/components/cast/CastDeviceModal';
 import { Focusable } from '@/components/Focusable';
 import { SegmentedTabs } from '@/components/SegmentedTabs';
 import { CastRow } from '@/components/media/CastRow';
@@ -164,6 +164,8 @@ export default function SeriesDetailScreen() {
       title: params.title,
       params,
       positionSeconds: nextUp.resume ? resumePosition(episodeProgress(e)) : 0,
+      posterUrl: details?.poster ?? (p.logo || undefined),
+      durationSeconds: e.durationMin ? e.durationMin * 60 : undefined,
     };
   };
 

@@ -290,6 +290,18 @@ export async function fetchCastPayload(syncCode: string, signal?: AbortSignal): 
   return rows?.[0]?.cast_payload ?? null;
 }
 
+/**
+ * Remet `cast_payload` à `null` une fois la commande traitée par la TV, seulement
+ * s'il contient encore cette commande (une commande plus récente n'est jamais effacée).
+ */
+export async function clearCastPayload(syncCode: string, payloadId: string): Promise<void> {
+  await rest<unknown>(
+    'PATCH',
+    `households?sync_code=eq.${encodeURIComponent(syncCode)}&cast_payload->>id=eq.${encodeURIComponent(payloadId)}`,
+    { code: syncCode, body: { cast_payload: null }, prefer: 'return=minimal' },
+  );
+}
+
 // --- Historique de lecture ------------------------------------------------------------
 
 export type WatchMediaType = 'movie' | 'series';

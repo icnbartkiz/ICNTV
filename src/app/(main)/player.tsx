@@ -4,7 +4,7 @@ import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useEventListener } from 'expo';
 
 import { Button } from '@/components/Button';
-import { CastSheet } from '@/components/cast/CastSheet';
+import { CastDeviceModal } from '@/components/cast/CastDeviceModal';
 import { ErrorView, LoadingView } from '@/components/StateViews';
 import { VideoPlayer } from '@/components/VideoPlayer';
 import { useActiveProfile } from '@/context/ProfileContext';
@@ -145,6 +145,8 @@ export default function PlayerScreen() {
       title: current.name,
       params: { ...routeParams, kind, itemId: current.id, title: current.name },
       positionSeconds: isLive ? 0 : player.currentTime,
+      posterUrl: params.logo,
+      durationSeconds: isLive ? undefined : player.duration > 0 ? player.duration : (toInt(params.durationMin) ?? 0) * 60 || undefined,
     };
   };
 
@@ -272,7 +274,12 @@ export default function PlayerScreen() {
           style={styles.hiddenPreview}
         />
       )}
-      <CastSheet visible={castOpen} onClose={() => setCastOpen(false)} getTarget={castTarget} />
+      <CastDeviceModal
+        visible={castOpen}
+        onClose={() => setCastOpen(false)}
+        getTarget={castTarget}
+        onCastStarted={() => player.pause()}
+      />
       {pinPrompt}
     </View>
   );
