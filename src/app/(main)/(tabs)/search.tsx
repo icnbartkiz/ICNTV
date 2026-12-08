@@ -12,7 +12,7 @@ import { runAiSearch, setSearchMode, useAiSearchStore, type SearchMode } from '@
 import { PeopleRow } from '@/components/search/PeopleRow';
 import { useActiveProfile } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
-import type { DiscoveryItem } from '@/services/discovery';
+import { sourcesLabel, type DedupedMedia } from '@/services/mediaDedup';
 import { hasTmdbKey, searchTmdbPeople, tmdbImage, type TmdbPersonHit } from '@/services/metadata/tmdb';
 import { resolveRating } from '@/services/ratings';
 import { loadSearchSources, searchAll, type SearchSources } from '@/services/search';
@@ -108,10 +108,10 @@ export default function SearchScreen() {
       },
     });
 
-  const mediaCard = (d: DiscoveryItem): RowCard => ({
+  const mediaCard = (d: DedupedMedia): RowCard => ({
     key: d.key,
     title: d.title,
-    subtitle: [d.year, d.categoryName].filter(Boolean).join(' · '),
+    subtitle: [d.year, d.categoryName, sourcesLabel(d)].filter(Boolean).join(' · '),
     image: d.poster,
     rating: resolveRating(d.key, d.rating),
     onPress: () => openDetail(d),

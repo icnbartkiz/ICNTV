@@ -20,9 +20,9 @@ import { VideoView, type VideoPlayer as ExpoVideoPlayer } from 'expo-video';
 
 import { Focusable } from './Focusable';
 import { EpgProgressBar, formatRange } from './epg/EpgViews';
-import { SeekBar } from './player/SeekBar';
+import { SeekBar, SeekHud, useTvSeekAccumulator } from './player/SeekBar';
 import { TracksPanel } from './player/TracksPanel';
-import { formatClock, playerControls } from './player/playerControls';
+import { effectiveDuration, formatClock, playerControls } from './player/playerControls';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { onCastIncoming } from '@/services/cast/castService';
 import type { PlayerNotice } from '@/hooks/useStreamPlayer';
@@ -30,8 +30,10 @@ import { colors } from '@/theme';
 import type { EpgProgramme } from '@/types/models';
 
 const OVERLAY_TIMEOUT_MS = 4000;
-/** Double-tap (mobile) et flèches quand l'overlay est masqué (TV). */
+/** Double-tap (mobile). Les flèches TV utilisent les paliers 15 s / 30 s / 1 min (SeekBar). */
 const SEEK_STEP_S = 10;
+/** TV : durée d'affichage de la barre de progression après un saut, overlay masqué. */
+const SEEK_HUD_MS = 1800;
 /** Boutons rapides autour de Lecture / Pause (et touches ⏪ ⏩ de la télécommande). */
 const QUICK_BACK_S = 15;
 const QUICK_FORWARD_S = 30;
@@ -61,6 +63,8 @@ export interface VideoPlayerProps {
   onCast?: () => void;
   /** Message discret du lecteur (ex. « Connexion lente détectée : passage en 720p »). */
   notice?: PlayerNotice | null;
+  /** Durée catalogue / TMDB (secondes) : permet le seek si le flux ne remonte pas sa durée. */
+  knownDuration?: number;
   /** Style du conteneur en mode aperçu. */
   style?: StyleProp<ViewStyle>;
 }
@@ -173,6 +177,7 @@ function FullscreenPlayer({
   onOpenExternal,
   onCast,
   notice,
+  knownDuration = 0,
   backRef,
 }: VideoPlayerProps & { backRef: RefObject<(() => boolean) | null> }) {
   const { isTV } = useDeviceType();
@@ -233,7 +238,7 @@ function FullscreenPlayer({
 
   const seek = (seconds: number) => {
     if (isLive) return;
-    player.seekBy(seconds);
+    playerControls.seekTo(player, player.currentTime + seconds, knownDuration);
     flash(seconds > 0 ? `⏩ +${seconds} s` : `⏪ ${seconds} s`);
   };
 
@@ -270,10 +275,11 @@ function FullscreenPlayer({
         return;
     }
     if (overlayVisible) {
-      // Les flèches naviguent dans l'overlay : on prolonge juste son affichage.
+      // Les flèches naviguent dans l'overlay (◀ / ▶ sur la barre = seek) : on prolonge son affichage.
       setActivity((a) => a + 1);
       return;
     }
+    // Overlay masqué : ◀ / ▶ = seek (HiddenOverlaySeek), ▲ / ▼ = zapping.
     switch (event.eventType) {
       case 'select':
         showOverlay();
@@ -283,12 +289,6 @@ function FullscreenPlayer({
         return;
       case 'down':
         zap(1);
-        return;
-      case 'left':
-        seek(-SEEK_STEP_S);
-        return;
-      case 'right':
-        seek(SEEK_STEP_S);
         return;
     }
   });
@@ -337,6 +337,10 @@ function FullscreenPlayer({
 
       <PlayerStatus player={player} onRetry={onRetry} />
 
+      {isTV && !isLive && !overlayVisible ? (
+        <HiddenOverlaySeek player={player} knownDuration={knownDuration} />
+      ) : null}
+
       {notice ? <NoticeToast key={notice.id} text={notice.text} /> : null}
 
       {toast ? (
@@ -365,6 +369,7 @@ function FullscreenPlayer({
           onOpenExternal={onOpenExternal}
           onCast={isTV ? undefined : onCast}
           showCloseButton={!isTV}
+          knownDuration={knownDuration}
         />
       ) : null}
     </View>
@@ -383,6 +388,7 @@ interface OverlayProps {
   picker: Picker;
   ratio: AspectRatioMode;
   showCloseButton: boolean;
+  knownDuration: number;
   onActivity: () => void;
   onScrubbingChange: (active: boolean) => void;
   onTogglePlay: () => void;
@@ -404,6 +410,7 @@ function PlayerOverlay({
   picker,
   ratio,
   showCloseButton,
+  knownDuration,
   onActivity,
   onScrubbingChange,
   onTogglePlay,
@@ -433,7 +440,8 @@ function PlayerOverlay({
     onSelect: () => onRatio(r),
   }));
 
-  const duration = player.duration;
+  // Durée du flux, sinon durée catalogue / TMDB : la barre reste utilisable.
+  const duration = effectiveDuration(player, knownDuration);
 
   return (
     <View style={styles.overlay} pointerEvents="box-none">
@@ -533,6 +541,45 @@ function PlayerOverlay({
         <TracksPanel player={player} isLive={isLive} isTV={isTV} onClose={() => onPicker(null)} onActivity={onActivity} />
       ) : null}
     </View>
+  );
+}
+
+/**
+ * TV, overlay masqué : ◀ / ▶ reculent / avancent immédiatement (15 s, puis
+ * 30 s / 1 min en appuis rapides) et affichent brièvement la progression.
+ */
+function HiddenOverlaySeek({ player, knownDuration }: { player: ExpoVideoPlayer; knownDuration: number }) {
+  const time = useEvent(player, 'timeUpdate', {
+    currentTime: player.currentTime,
+    currentLiveTimestamp: null,
+    currentOffsetFromLive: null,
+    bufferedPosition: player.bufferedPosition,
+  });
+  const duration = effectiveDuration(player, knownDuration);
+  const seeker = useTvSeekAccumulator(player, duration, time.currentTime);
+  const [hud, setHud] = useState<{ id: number; dir: 1 | -1 } | null>(null);
+
+  useEffect(() => {
+    if (!hud) return;
+    const timer = setTimeout(() => setHud(null), SEEK_HUD_MS);
+    return () => clearTimeout(timer);
+  }, [hud]);
+
+  useTVEventHandler((event) => {
+    if (Number(event.eventKeyAction) === 1) return;
+    if (event.eventType !== 'left' && event.eventType !== 'right') return;
+    const dir = event.eventType === 'right' ? 1 : -1;
+    if (seeker.press(dir)) setHud((h) => ({ id: (h?.id ?? 0) + 1, dir }));
+  });
+
+  if (!hud && seeker.target === null) return null;
+  return (
+    <SeekHud
+      position={seeker.position}
+      duration={duration}
+      buffered={time.bufferedPosition}
+      direction={seeker.target !== null ? (hud?.dir ?? 0) : 0}
+    />
   );
 }
 

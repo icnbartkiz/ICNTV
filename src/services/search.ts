@@ -3,8 +3,9 @@
  * visibles par le profil. Les catégories verrouillées sont exclues (comme sur
  * l'accueil), le contenu des playlists non partagées n'apparaît jamais.
  */
-import { loadDiscoveryCatalog, type DiscoveryCatalog, type DiscoveryItem } from './discovery';
+import { loadDiscoveryCatalog, type DiscoveryCatalog } from './discovery';
 import { getLiveIndex } from './mediaIndex';
+import { dedupeMedia, type DedupedMedia } from './mediaDedup';
 import type { CatalogItem, Playlist } from '@/types/models';
 import { normalizeForMatch } from '@/utils/mediaTitle';
 
@@ -24,8 +25,9 @@ export interface SearchSources {
 
 export interface SearchResults {
   channels: ChannelHit[];
-  movies: DiscoveryItem[];
-  series: DiscoveryItem[];
+  /** Une entrée par œuvre (variantes [FR] / [4K] / autres playlists regroupées). */
+  movies: DedupedMedia[];
+  series: DedupedMedia[];
 }
 
 export async function loadSearchSources(profileId: string): Promise<SearchSources> {
@@ -67,7 +69,8 @@ function rank<T>(items: T[], keys: string[], query: string, limit: number): T[] 
 export function searchAll(sources: SearchSources, rawQuery: string, limit = 40): SearchResults {
   const query = normalizeForMatch(rawQuery);
   if (query.length < 2) return { channels: [], movies: [], series: [] };
-  const media = rank(sources.catalog.items, sources.mediaKeys, query, limit * 3);
+  // Marge large avant regroupement : plusieurs variantes d'une œuvre comptent pour une.
+  const media = dedupeMedia(rank(sources.catalog.items, sources.mediaKeys, query, limit * 6));
   return {
     channels: rank(sources.channels, sources.channelKeys, query, limit),
     movies: media.filter((m) => m.kind === 'vod').slice(0, limit),

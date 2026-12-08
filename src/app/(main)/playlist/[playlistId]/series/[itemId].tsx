@@ -150,6 +150,7 @@ export default function SeriesDetailScreen() {
       episode: String(e.number),
       tmdbId: details?.tmdbId ? String(details.tmdbId) : undefined,
       logo: details?.poster ?? p.logo,
+      durationMin: e.durationMin ? String(e.durationMin) : undefined,
     });
   const playEpisode = (e: SeriesEpisode) => openPlayer(episodeParams(e));
 

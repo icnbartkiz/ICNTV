@@ -28,6 +28,7 @@ import {
 import { removeTheme } from '@/services/ai/aiThemes';
 import { applyAiFilters, wantsLive, type AiResults } from '@/services/ai/applyAiFilters';
 import { getDetails, type DiscoveryItem } from '@/services/discovery';
+import { sourcesLabel, type DedupedMedia } from '@/services/mediaDedup';
 import { loadLiveSchedules, type LiveSchedules } from '@/services/liveSearch';
 import { formatRating, resolveRating } from '@/services/ratings';
 import type { SearchSources } from '@/services/search';
@@ -448,9 +449,9 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 /** Ligne de résultat film / série : ▶ Lire (lecture immédiate) ou ℹ️ Fiche. */
-function MediaResult({ item, onPlay }: { item: DiscoveryItem; onPlay: () => void }) {
+function MediaResult({ item, onPlay }: { item: DedupedMedia; onPlay: () => void }) {
   const rating = formatRating(resolveRating(item.key, item.rating));
-  const meta = [item.year, rating, item.categoryName].filter(Boolean).join(' · ');
+  const meta = [item.year, rating, item.categoryName, sourcesLabel(item)].filter(Boolean).join(' · ');
   return (
     <View style={styles.media}>
       {item.poster ? (

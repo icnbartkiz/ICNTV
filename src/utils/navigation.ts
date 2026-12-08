@@ -55,6 +55,8 @@ export interface PlayerParams {
   restart?: string;
   /** Position de départ imposée en secondes (cast depuis un autre appareil). */
   position?: string;
+  /** Durée connue du catalogue / TMDB (minutes) : secours si le flux ne la remonte pas. */
+  durationMin?: string;
 }
 
 export function openPlayer(params: PlayerParams) {

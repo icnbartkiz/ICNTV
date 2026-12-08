@@ -6,27 +6,36 @@ import {
   TVFocusGuideView,
   useTVEventHandler,
   View,
+  type GestureResponderEvent,
   type LayoutChangeEvent,
 } from 'react-native';
 import type { VideoPlayer } from 'expo-video';
 
 import { Focusable } from '../Focusable';
-import { formatTimecode, playerControls } from './playerControls';
+import { formatClock, formatTimecode, playerControls } from './playerControls';
 import { colors } from '@/theme';
 
-/** Après un saut, la position affichée reste sur la cible le temps que le lecteur la rejoigne. */
-const COMMIT_HOLD_MS = 2500;
-/** TV : délai sans appui avant d'appliquer le saut cumulé. */
-const TV_COMMIT_DELAY_MS = 700;
-/** TV : deux appuis plus rapprochés = appui maintenu (répétition de touche). */
-const TV_HOLD_GAP_MS = 450;
-/** TV : cadence maximale des paliers pendant l'appui maintenu. */
+/** Après un saut, la position affichée reste verrouillée sur la cible au moins ce temps… */
+const SEEK_LOCK_MS = 1000;
+/** … et au plus celui-ci, tant que le lecteur ne l'a pas rejointe. */
+const SEEK_HOLD_MAX_MS = 3000;
+/** TV : délai sans appui avant d'appliquer le saut cumulé d'une rafale. */
+const TV_COMMIT_DELAY_MS = 500;
+/** TV : deux appuis plus rapprochés = appui répété / maintenu (accélération). */
+const TV_REPEAT_GAP_MS = 650;
+/** TV : cadence maximale des paliers pendant l'appui maintenu (répétition de touche). */
 const TV_MIN_STEP_INTERVAL_MS = 120;
 const BUBBLE_WIDTH = 120;
+
+/** Paliers du D-Pad : 15 s au premier appui, puis 30 s, puis 1 min en appuis rapides. */
+export function tvSeekStep(repeat: number): number {
+  return repeat < 1 ? 15 : repeat < 5 ? 30 : 60;
+}
 
 export interface SeekBarProps {
   player: VideoPlayer;
   currentTime: number;
+  /** Durée du flux, ou durée catalogue / TMDB en secours (secondes). */
   duration: number;
   bufferedPosition: number;
   isTV: boolean;
@@ -39,23 +48,33 @@ export interface SeekBarProps {
  * Barre de progression interactive.
  * - Mobile : toucher n'importe où = saut ; glisser = bulle `HH:MM:SS` qui suit
  *   le doigt, saut appliqué au relâchement.
- * - TV : barre focusable ; ◀ / ▶ reculent / avancent par paliers de 10 s, puis
- *   30 s, puis 1 min en appui maintenu, avec la cible affichée avant le saut.
+ * - TV : barre focusable ; ◀ / ▶ reculent / avancent de 15 s, puis 30 s, puis
+ *   1 min en appuis répétés, avec la cible affichée.
  */
 export function SeekBar(props: SeekBarProps) {
   return props.isTV ? <TvSeekBar {...props} /> : <TouchSeekBar {...props} />;
 }
 
-/** Position affichée : cible en cours, sinon dernier saut tant que le lecteur ne l'a pas rejoint. */
-function useDisplayedTime(currentTime: number) {
-  const [committed, setCommitted] = useState<number | null>(null);
+/**
+ * Position affichée après un saut : verrouillée sur la cible pendant au moins
+ * `SEEK_LOCK_MS` (la progression du lecteur ne l'écrase pas), puis tant que le
+ * lecteur n'a pas rejoint la cible (au plus `SEEK_HOLD_MAX_MS`).
+ */
+export function useSeekLock(currentTime: number) {
+  // `fresh` : verrou strict (première seconde) ; ensuite, seulement tant que le lecteur est loin.
+  const [lock, setLock] = useState<{ target: number; fresh: boolean } | null>(null);
   useEffect(() => {
-    if (committed === null) return;
-    const timer = setTimeout(() => setCommitted(null), COMMIT_HOLD_MS);
+    if (!lock) return;
+    const timer = lock.fresh
+      ? setTimeout(() => setLock({ target: lock.target, fresh: false }), SEEK_LOCK_MS)
+      : setTimeout(() => setLock(null), SEEK_HOLD_MAX_MS - SEEK_LOCK_MS);
     return () => clearTimeout(timer);
-  }, [committed]);
-  const shown = committed !== null && Math.abs(currentTime - committed) > 2 ? committed : currentTime;
-  return { shown, commit: setCommitted };
+  }, [lock]);
+  const locked = lock !== null && (lock.fresh || Math.abs(currentTime - lock.target) > 2);
+  return {
+    shown: locked ? lock.target : currentTime,
+    lockTo: (target: number) => setLock({ target, fresh: true }),
+  };
 }
 
 // --- Mobile ---------------------------------------------------------------------------
@@ -70,68 +89,77 @@ function TouchSeekBar({
 }: SeekBarProps) {
   const [width, setWidth] = useState(0);
   const [target, setTarget] = useState<number | null>(null);
-  const { shown, commit } = useDisplayedTime(currentTime);
+  const { shown, lockTo } = useSeekLock(currentTime);
 
-  // Le PanResponder est créé une fois : il lit toujours les dernières valeurs.
-  const latest = useRef({
-    width,
-    duration,
-    player,
-    onScrubbingChange,
-    onActivity,
-    commit,
-  });
+  // Le PanResponder est créé une seule fois : il lit ces refs, toujours à jour,
+  // pour ne jamais travailler avec une durée ou une largeur figées à 0.
+  const barWidthRef = useRef(0);
+  const durationRef = useRef(duration);
+  const currentTimeRef = useRef(currentTime);
+  const isScrubbingRef = useRef(false);
+  const startXRef = useRef(0);
+  const callbacksRef = useRef({ player, onScrubbingChange, onActivity, lockTo });
   useEffect(() => {
-    latest.current = {
-      width,
-      duration,
-      player,
-      onScrubbingChange,
-      onActivity,
-      commit,
-    };
+    durationRef.current = duration;
+    currentTimeRef.current = currentTime;
+    callbacksRef.current = { player, onScrubbingChange, onActivity, lockTo };
   });
-  const startX = useRef(0);
 
   // Refs lues uniquement dans les gestionnaires de gestes, jamais au rendu.
   // eslint-disable-next-line react-hooks/refs
   const [responder] = useState(() => {
     const toTime = (x: number) => {
-      const { width: w, duration: d } = latest.current;
-      return w > 0 ? Math.min(1, Math.max(0, x / w)) * d : 0;
+      const w = barWidthRef.current;
+      const d = durationRef.current;
+      if (w <= 0 || d <= 0) return currentTimeRef.current;
+      return Math.min(1, Math.max(0, x / w)) * d;
     };
-    const end = (x: number | null) => {
-      const l = latest.current;
-      if (x !== null) {
-        const t = toTime(x);
-        playerControls.seekTo(l.player, t);
-        l.commit(t);
+    const finish = (x: number | null) => {
+      if (!isScrubbingRef.current) return;
+      isScrubbingRef.current = false;
+      const c = callbacksRef.current;
+      if (x !== null && durationRef.current > 0) {
+        const t = playerControls.seekTo(c.player, toTime(x), durationRef.current);
+        c.lockTo(t);
       }
       setTarget(null);
-      l.onScrubbingChange(false);
-      l.onActivity();
+      c.onScrubbingChange(false);
+      c.onActivity();
+    };
+    const begin = (evt: GestureResponderEvent) => {
+      isScrubbingRef.current = true;
+      startXRef.current = evt.nativeEvent.locationX;
+      setTarget(toTime(startXRef.current));
+      callbacksRef.current.onScrubbingChange(true);
     };
     return PanResponder.create({
+      // Capture : aucun conteneur parent (gestes plein écran, overlay) ne prend le geste.
+      onStartShouldSetPanResponderCapture: () => true,
       onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponderCapture: () => isScrubbingRef.current,
       onMoveShouldSetPanResponder: () => true,
-      // Le geste plein écran (luminosité / volume) ne doit pas voler le glisser.
-      onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: (evt) => {
-        startX.current = evt.nativeEvent.locationX;
-        setTarget(toTime(startX.current));
-        latest.current.onScrubbingChange(true);
+      onPanResponderTerminationRequest: () => !isScrubbingRef.current,
+      onShouldBlockNativeResponder: () => true,
+      onPanResponderGrant: begin,
+      onPanResponderMove: (_, g) => {
+        if (isScrubbingRef.current) setTarget(toTime(startXRef.current + g.dx));
       },
-      onPanResponderMove: (_, g) => setTarget(toTime(startX.current + g.dx)),
-      onPanResponderRelease: (_, g) => end(startX.current + g.dx),
-      onPanResponderTerminate: () => end(null),
+      onPanResponderRelease: (_, g) => finish(startXRef.current + g.dx),
+      onPanResponderTerminate: () => finish(null),
     });
   });
+
+  const onLayout = (e: LayoutChangeEvent) => {
+    barWidthRef.current = e.nativeEvent.layout.width;
+    setWidth(e.nativeEvent.layout.width);
+  };
 
   const position = target ?? shown;
   return (
     <View
       style={styles.touchArea}
-      onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}
+      onLayout={onLayout}
+      hitSlop={{ top: 12, bottom: 12 }}
       accessible
       accessibilityRole="adjustable"
       accessibilityLabel="Barre de progression"
@@ -144,8 +172,7 @@ function TouchSeekBar({
       accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={(e) => {
         const t = position + (e.nativeEvent.actionName === 'increment' ? 30 : -15);
-        playerControls.seekTo(player, t);
-        commit(t);
+        lockTo(playerControls.seekTo(player, t, duration));
       }}
       {...responder.panHandlers}
     >
@@ -161,68 +188,116 @@ function TouchSeekBar({
   );
 }
 
-// --- Android TV -------------------------------------------------------------------------
+// --- Android TV : saut cumulé au D-Pad -----------------------------------------------------
 
-function TvSeekBar({ player, currentTime, duration, bufferedPosition, onScrubbingChange, onActivity }: SeekBarProps) {
-  const [focused, setFocused] = useState(false);
-  const [width, setWidth] = useState(0);
+/**
+ * Rafale d'appuis ◀ / ▶ : le premier appui saute immédiatement (15 s), les
+ * appuis rapides suivants accélèrent (30 s puis 1 min) et sont cumulés, puis
+ * appliqués en un seul saut à la fin de la rafale (un seul rechargement IPTV).
+ */
+export function useTvSeekAccumulator(
+  player: VideoPlayer,
+  duration: number,
+  currentTime: number,
+  /** Début (`true`) et fin (`false`) d'une rafale. */
+  onBurst?: (active: boolean) => void,
+) {
   const [target, setTarget] = useState<number | null>(null);
-  const { shown, commit } = useDisplayedTime(currentTime);
-  const hold = useRef({
-    focused: false,
+  const { shown, lockTo } = useSeekLock(currentTime);
+  const onBurstRef = useRef(onBurst);
+  useEffect(() => {
+    onBurstRef.current = onBurst;
+  });
+  const burst = useRef({
     dir: 0,
-    count: 0,
+    repeat: 0,
     lastAt: 0,
     lastStepAt: 0,
     target: 0,
     timer: null as ReturnType<typeof setTimeout> | null,
   });
 
-  const apply = () => {
-    const h = hold.current;
-    if (h.timer) clearTimeout(h.timer);
-    h.timer = null;
-    playerControls.seekTo(player, h.target);
-    commit(h.target);
+  const commit = () => {
+    const b = burst.current;
+    if (b.timer) clearTimeout(b.timer);
+    b.timer = null;
+    lockTo(playerControls.seekTo(player, b.target, duration));
     setTarget(null);
-    onScrubbingChange(false);
+    onBurstRef.current?.(false);
   };
 
+  // Démontage en pleine rafale (overlay affiché / masqué) : le saut cumulé est appliqué.
+  const latest = useRef({ player, duration });
   useEffect(() => {
-    const h = hold.current;
+    latest.current = { player, duration };
+  });
+  useEffect(() => {
+    const b = burst.current;
+    const l = latest;
+    const end = onBurstRef;
     return () => {
-      if (h.timer) clearTimeout(h.timer);
+      if (!b.timer) return;
+      clearTimeout(b.timer);
+      b.timer = null;
+      playerControls.seekTo(l.current.player, b.target, l.current.duration);
+      end.current?.(false);
     };
   }, []);
 
+  /** Appui ◀ (-1) ou ▶ (1) ; renvoie `false` si l'appui est ignoré (répétition trop rapide). */
+  const press = (dir: 1 | -1): boolean => {
+    const b = burst.current;
+    const now = Date.now();
+    const repeated = dir === b.dir && now - b.lastAt < TV_REPEAT_GAP_MS;
+    b.lastAt = now;
+    if (repeated && now - b.lastStepAt < TV_MIN_STEP_INTERVAL_MS) return false;
+    const inBurst = b.timer !== null;
+    b.repeat = repeated ? b.repeat + 1 : 0;
+    b.dir = dir;
+    b.lastStepAt = now;
+    const base = inBurst ? b.target : player.currentTime;
+    const max = duration > 0 ? duration - 1 : Number.POSITIVE_INFINITY;
+    b.target = Math.max(0, Math.min(max, base + dir * tvSeekStep(b.repeat)));
+    setTarget(b.target);
+    if (!inBurst) onBurstRef.current?.(true);
+    if (!inBurst && !repeated) {
+      // Premier appui : saut immédiat ; la suite de la rafale est cumulée.
+      lockTo(playerControls.seekTo(player, b.target, duration));
+    }
+    if (b.timer) clearTimeout(b.timer);
+    b.timer = setTimeout(commit, TV_COMMIT_DELAY_MS);
+    return true;
+  };
+
+  return {
+    /** Cible en cours de rafale (affichée avant d'être appliquée). */
+    target,
+    /** Position à afficher : cible de la rafale, sinon dernier saut verrouillé, sinon lecteur. */
+    position: target ?? shown,
+    press,
+    flush: () => {
+      if (burst.current.timer) commit();
+    },
+  };
+}
+
+function TvSeekBar({ player, currentTime, duration, bufferedPosition, onScrubbingChange, onActivity }: SeekBarProps) {
+  const [focused, setFocused] = useState(false);
+  const [width, setWidth] = useState(0);
+  const focusedRef = useRef(false);
+  const seeker = useTvSeekAccumulator(player, duration, currentTime, onScrubbingChange);
+
   useTVEventHandler((event) => {
-    const h = hold.current;
-    if (!h.focused || Number(event.eventKeyAction) === 1) return;
+    if (!focusedRef.current || Number(event.eventKeyAction) === 1) return;
     if (event.eventType === 'select') {
-      if (h.timer) apply();
+      seeker.flush();
       return;
     }
     if (event.eventType !== 'left' && event.eventType !== 'right') return;
-    const dir = event.eventType === 'right' ? 1 : -1;
-    const now = Date.now();
-    const held = dir === h.dir && now - h.lastAt < TV_HOLD_GAP_MS;
-    h.lastAt = now;
-    if (held && now - h.lastStepAt < TV_MIN_STEP_INTERVAL_MS) return;
-    h.count = held ? h.count + 1 : 0;
-    h.dir = dir;
-    h.lastStepAt = now;
-    // Paliers progressifs : 10 s, puis 30 s, puis 1 min.
-    const step = h.count < 5 ? 10 : h.count < 15 ? 30 : 60;
-    const base = h.timer ? h.target : player.currentTime;
-    h.target = Math.max(0, Math.min(duration - 1, base + dir * step));
-    setTarget(h.target);
-    onScrubbingChange(true);
-    onActivity();
-    if (h.timer) clearTimeout(h.timer);
-    h.timer = setTimeout(apply, TV_COMMIT_DELAY_MS);
+    if (seeker.press(event.eventType === 'right' ? 1 : -1)) onActivity();
   });
 
-  const position = target ?? shown;
+  const position = seeker.position;
   return (
     // Gauche / droite restent sur la barre (sinon le focus partirait vers un bouton).
     <TVFocusGuideView trapFocusLeft trapFocusRight style={styles.tvGuide}>
@@ -231,18 +306,19 @@ function TvSeekBar({ player, currentTime, duration, bufferedPosition, onScrubbin
         style={styles.tvArea}
         focusedStyle={styles.tvAreaFocused}
         onFocus={() => {
-          hold.current.focused = true;
+          focusedRef.current = true;
           setFocused(true);
           onActivity();
         }}
         onBlur={() => {
-          hold.current.focused = false;
+          focusedRef.current = false;
           setFocused(false);
-          if (hold.current.timer) apply();
+          seeker.flush();
         }}
+        onPress={() => seeker.flush()}
         accessibilityRole="adjustable"
         accessibilityLabel="Barre de progression"
-        accessibilityHint="Gauche ou droite pour reculer ou avancer, maintenir pour accélérer"
+        accessibilityHint="Gauche ou droite pour reculer ou avancer, appuis répétés pour accélérer"
       >
         <View style={styles.tvInner} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
           <Track
@@ -252,8 +328,8 @@ function TvSeekBar({ player, currentTime, duration, bufferedPosition, onScrubbin
             width={width}
             active={focused}
             bubble={
-              target !== null
-                ? `${target > currentTime ? '⏩' : '⏪'} ${formatTimecode(target)}`
+              seeker.target !== null
+                ? `${seeker.target > currentTime ? '⏩' : '⏪'} ${formatTimecode(seeker.target)}`
                 : focused
                   ? formatTimecode(position)
                   : null
@@ -262,6 +338,36 @@ function TvSeekBar({ player, currentTime, duration, bufferedPosition, onScrubbin
         </View>
       </Focusable>
     </TVFocusGuideView>
+  );
+}
+
+/**
+ * TV, overlay masqué : barre de progression non interactive affichée brièvement
+ * pendant un saut à la télécommande, avec le nouveau minutage.
+ */
+export function SeekHud({
+  position,
+  duration,
+  buffered,
+  direction,
+}: {
+  position: number;
+  duration: number;
+  buffered: number;
+  direction: 1 | -1 | 0;
+}) {
+  const [width, setWidth] = useState(0);
+  return (
+    <View style={styles.hud} pointerEvents="none">
+      <Text style={styles.hudTime}>
+        {direction > 0 ? '⏩ ' : direction < 0 ? '⏪ ' : ''}
+        {formatTimecode(position)}
+        {duration > 0 ? <Text style={styles.hudTotal}> / {formatClock(duration)}</Text> : null}
+      </Text>
+      <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+        <Track position={position} duration={duration} buffered={buffered} width={width} active bubble={null} />
+      </View>
+    </View>
   );
 }
 
@@ -309,7 +415,7 @@ function Track({
 }
 
 const styles = StyleSheet.create({
-  /** Zone tactile haute (36 px) autour d'une piste fine : facile à attraper au doigt. */
+  /** Zone tactile haute (36 px + marge) autour d'une piste fine : facile à attraper au doigt. */
   touchArea: {
     flex: 1,
     height: 36,
@@ -387,5 +493,27 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
+  },
+  hud: {
+    position: 'absolute',
+    left: 48,
+    right: 48,
+    bottom: 40,
+    gap: 10,
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderRadius: 14,
+    backgroundColor: 'rgba(0,0,0,0.7)',
+  },
+  hudTime: {
+    color: colors.text,
+    fontSize: 20,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  hudTotal: {
+    color: colors.textMuted,
+    fontSize: 16,
+    fontWeight: '600',
   },
 });

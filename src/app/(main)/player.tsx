@@ -268,6 +268,7 @@ export default function PlayerScreen() {
           onOpenExternal={canUseExternalPlayer ? () => void launchExternal() : undefined}
           onCast={() => setCastOpen(true)}
           notice={notice}
+          knownDuration={isLive ? 0 : (toInt(params.durationMin) ?? 0) * 60}
           style={styles.hiddenPreview}
         />
       )}

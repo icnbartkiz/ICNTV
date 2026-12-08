@@ -14,16 +14,48 @@ export const playerControls = {
   setVolume: (p: VideoPlayer, volume: number) => {
     p.volume = volume;
   },
-  /** Saut à une position absolue (bornée à la durée). */
-  seekTo: (p: VideoPlayer, seconds: number) => {
-    const max = p.duration > 0 ? p.duration - 1 : seconds;
-    p.currentTime = Math.max(0, Math.min(max, seconds));
+  /**
+   * Saut à une position absolue, bornée à la durée (celle du flux, sinon la durée
+   * catalogue / TMDB en secours). Certains flux IPTV ignorent la première demande
+   * pendant leur mise en mémoire tampon : si le lecteur n'a pas rejoint la cible
+   * peu après, le saut est relancé une fois en relatif (`seekBy`).
+   */
+  seekTo: (p: VideoPlayer, seconds: number, knownDuration = 0): number => {
+    const duration = effectiveDuration(p, knownDuration);
+    const target = Math.max(0, duration > 0 ? Math.min(duration - 1, seconds) : seconds);
+    p.currentTime = target;
+    const pending = retryTimers.get(p);
+    if (pending) clearTimeout(pending);
+    retryTimers.set(
+      p,
+      setTimeout(() => {
+        retryTimers.delete(p);
+        try {
+          const gap = target - p.currentTime;
+          if (Math.abs(gap) > SEEK_RETRY_TOLERANCE_S && p.status === 'readyToPlay') p.seekBy(gap);
+        } catch {
+          // Lecteur libéré entre-temps (écran fermé).
+        }
+      }, SEEK_RETRY_DELAY_MS),
+    );
+    return target;
   },
   /** Plafond de résolution des flux adaptatifs (HLS / DASH) ; `null` = automatique. */
   setMaxResolution: (p: VideoPlayer, size: VideoSize | null) => {
     p.maxResolution = size;
   },
 };
+
+const SEEK_RETRY_DELAY_MS = 900;
+const SEEK_RETRY_TOLERANCE_S = 4;
+const retryTimers = new WeakMap<VideoPlayer, ReturnType<typeof setTimeout>>();
+
+/** Durée utilisable pour le seek : celle du flux, sinon la durée catalogue connue (secondes). */
+export function effectiveDuration(p: VideoPlayer, knownDuration = 0): number {
+  const d = p.duration;
+  if (Number.isFinite(d) && d > 0) return d;
+  return knownDuration > 0 ? knownDuration : 0;
+}
 
 /** Minutage `HH:MM:SS` (bulle de prévisualisation). */
 export function formatTimecode(totalSeconds: number): string {

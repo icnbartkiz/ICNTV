@@ -104,6 +104,7 @@ export default function MovieDetailScreen() {
       tmdbId: details?.tmdbId ? String(details.tmdbId) : undefined,
       logo: details?.poster ?? p.logo,
       restart: restart ? '1' : undefined,
+      durationMin: details?.durationMin ? String(details.durationMin) : undefined,
     });
   const play = (restart: boolean) => openPlayer(playerParams(restart));
 

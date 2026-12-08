@@ -23,10 +23,12 @@ import {
 } from '../metadata/tmdb';
 import { resolveRating } from '../ratings';
 import type { ChannelHit } from '../search';
+import { dedupeMedia, type DedupedMedia } from '../mediaDedup';
 
 export interface AiResults {
-  movies: DiscoveryItem[];
-  series: DiscoveryItem[];
+  /** Une entrée par œuvre (variantes [FR] / [4K] / autres playlists regroupées). */
+  movies: DedupedMedia[];
+  series: DedupedMedia[];
   channels: LiveMatch[];
   /** Acteur demandé mais introuvable dans le catalogue. */
   actorNotFound?: boolean;
@@ -355,7 +357,7 @@ export async function applyAiFilters(
     crossWithTmdb(catalog, f).catch((): TmdbCross => ({ evidence: new Map(), status: 'unavailable' })),
   ]);
   const tmdb = cross.evidence;
-  const media = filterMedia(catalog, f, actorKeys, tmdb, cross.status === 'keywords');
+  const media = dedupeMedia(filterMedia(catalog, f, actorKeys, tmdb, cross.status === 'keywords'));
   const movies = media.filter((m) => m.kind === 'vod').slice(0, MEDIA_LIMIT);
   const series = media.filter((m) => m.kind === 'series').slice(0, MEDIA_LIMIT);
   return {
@@ -363,7 +365,7 @@ export async function applyAiFilters(
     series,
     channels: filterLive(channels, schedules, f),
     actorNotFound: !!actorKeys && actorKeys.size === 0,
-    tmdbConfirmed: [...movies, ...series].filter((m) => tmdb.has(m.key)).length,
+    tmdbConfirmed: [...movies, ...series].filter((m) => [m, ...m.alternatives].some((v) => tmdb.has(v.key))).length,
     tmdb: cross.status,
   };
 }
