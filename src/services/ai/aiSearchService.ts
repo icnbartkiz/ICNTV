@@ -4,7 +4,9 @@
  * - Clé : personnalisée (SecureStore) > `EXPO_PUBLIC_AI_API_KEY` (.env / EAS).
  *   Aucune clé : analyse hors-ligne uniquement.
  * - Endpoint officiel `v1beta/models/{model}:generateContent`, clé passée dans
- *   l'en-tête `X-goog-api-key` (jamais dans l'URL).
+ *   l'en-tête `X-goog-api-key`. Formats acceptés : `AIza…` (clé classique, aussi
+ *   ajoutée en `?key=` dans l'URL) et `AQ.…` (nouveau format AI Studio : JAMAIS
+ *   dans l'URL, en-tête uniquement). La clé est nettoyée (espaces, guillemets).
  * - Modèles : `gemini-flash-latest`, repli `gemini-2.5-flash` puis
  *   `gemini-3.5-flash-lite` (recommandé par l'API quand 2.5 est retiré), puis
  *   parseur local hors-ligne (réseau, quota, clé refusée, réponse illisible).
@@ -16,8 +18,24 @@ import { completeThemes } from './aiThemes';
 import { parseNaturalQuery } from './localNlpParser';
 import { aiKeyStore } from '@/storage/secureStore';
 
+/**
+ * Nettoie une clé copiée-collée : espaces et retours à la ligne, puis guillemets
+ * accidentels autour de la valeur (`"AQ.…"` dans `.env` ou un secret GitHub).
+ */
+export function cleanApiKey(raw: string | null | undefined): string {
+  let key = (raw ?? '').trim();
+  while (key.length >= 2 && /^["'`]/.test(key) && key.endsWith(key[0])) key = key.slice(1, -1).trim();
+  return key.replace(/^["'`]+|["'`]+$/g, '').trim();
+}
+
 /** Clé par défaut, fournie par l'environnement de build (jamais écrite dans le code). */
-export const DEFAULT_AI_API_KEY = (process.env.EXPO_PUBLIC_AI_API_KEY ?? '').trim();
+export const DEFAULT_AI_API_KEY = cleanApiKey(process.env.EXPO_PUBLIC_AI_API_KEY);
+
+/** URL generateContent : `?key=` uniquement pour une clé classique `AIza…`, jamais pour `AQ.…`. */
+function generateUrl(model: string, apiKey: string): string {
+  const url = `${API_BASE}/${model}:generateContent`;
+  return apiKey.startsWith('AIza') ? `${url}?key=${encodeURIComponent(apiKey)}` : url;
+}
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const AI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'] as const;
@@ -51,7 +69,7 @@ export type AiKeySource = 'custom' | 'default' | 'none';
  * `EXPO_PUBLIC_AI_API_KEY` (inlinée au build), sinon aucune.
  */
 async function resolveKey(): Promise<{ key: string; source: AiKeySource }> {
-  const custom = (await aiKeyStore.get().catch(() => null))?.trim();
+  const custom = cleanApiKey(await aiKeyStore.get().catch(() => null));
   if (custom) return { key: custom, source: 'custom' };
   return { key: DEFAULT_AI_API_KEY, source: DEFAULT_AI_API_KEY ? 'default' : 'none' };
 }
@@ -71,7 +89,7 @@ export async function getAiKeyInfo(): Promise<AiKeyInfo> {
 
 /** Enregistre une clé personnalisée, ou `null` pour revenir à la clé intégrée. */
 export async function setAiApiKey(key: string | null) {
-  await aiKeyStore.set(key?.trim() || null);
+  await aiKeyStore.set(cleanApiKey(key) || null);
 }
 
 // --- Appel Gemini ----------------------------------------------------------------------
@@ -149,10 +167,11 @@ interface GeminiResponse {
 }
 
 /** POST generateContent ; renvoie le texte de la première réponse. */
-async function generate(model: string, apiKey: string, body: unknown, signal?: AbortSignal): Promise<string> {
+async function generate(model: string, rawKey: string, body: unknown, signal?: AbortSignal): Promise<string> {
+  const apiKey = cleanApiKey(rawKey);
   const timeout = createTimeoutSignal(TIMEOUT_MS, signal);
   try {
-    const response = await fetch(`${API_BASE}/${model}:generateContent`, {
+    const response = await fetch(generateUrl(model, apiKey), {
       method: 'POST',
       signal: timeout.signal,
       headers: {
@@ -250,7 +269,7 @@ export interface AiKeyTestResult {
 
 /** Vérifie une clé (ou la clé active) par une vraie requête generateContent. */
 export async function testAiKey(candidate?: string): Promise<AiKeyTestResult> {
-  const key = candidate?.trim() || (await resolveKey()).key;
+  const key = cleanApiKey(candidate) || (await resolveKey()).key;
   if (!key) return { ok: false, message: 'Aucune clé IA configurée (EXPO_PUBLIC_AI_API_KEY ou clé personnalisée).' };
   const body = {
     contents: [{ role: 'user', parts: [{ text: 'Réponds uniquement par le mot OK.' }] }],

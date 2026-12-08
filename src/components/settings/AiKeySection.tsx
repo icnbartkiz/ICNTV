@@ -76,12 +76,12 @@ export function AiKeySection() {
         réseau ou en cas de quota atteint, une analyse hors-ligne prend le relais.
       </Text>
       <TextField
-        label="Clé API Google AI Studio personnalisée (optionnelle)"
+        label="Clé API Gemini (optionnelle)"
         value={value}
         onChangeText={setValue}
         autoCapitalize="none"
         secureTextEntry
-        placeholder="Collez votre clé Gemini"
+        placeholder="AIza… ou AQ.… (Google AI Studio)"
       />
       {message ? <Text style={[styles.help, { color: message.ok ? colors.success : colors.danger }]}>{message.text}</Text> : null}
       <View style={styles.row}>
