@@ -240,7 +240,7 @@ function DeviceList({ getTarget, onStarted }: { getTarget: GetTarget; onStarted:
 
       <SectionTitle label="Smart TV DLNA (Samsung, LG…)" scanning={dlnaScanning} />
       {!isDlnaAvailable() ? (
-        <Text style={styles.empty}>Découverte DLNA indisponible dans cette version (build EAS requis).</Text>
+        <Text style={styles.empty}>Découverte DLNA indisponible sur cet appareil.</Text>
       ) : dlna.length === 0 && !dlnaScanning ? (
         <Text style={styles.empty}>Aucune TV DLNA trouvée : vérifiez qu’elle est allumée sur le même Wi-Fi.</Text>
       ) : (

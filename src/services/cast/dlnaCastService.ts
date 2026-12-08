@@ -1,16 +1,18 @@
 /**
  * Diffusion DLNA / UPnP vers les Smart TV du Wi-Fi (Samsung, LG, Sony, box TV…),
  * sans application tierce :
- * 1. découverte SSDP : `M-SEARCH` multicast (239.255.255.250:1900) pour
- *    `urn:schemas-upnp-org:device:MediaRenderer:1` via `react-native-udp` ;
+ * 1. découverte en TypeScript pur (aucun module natif UDP) : TV déjà connues, puis
+ *    balayage HTTP du sous-réseau Wi-Fi sur les adresses de description UPnP connues,
+ *    en ne gardant que les `MediaRenderer` ;
  * 2. description de l'appareil (XML `LOCATION`) : nom, services AVTransport et
  *    RenderingControl ;
  * 3. pilotage SOAP : `SetAVTransportURI` + `Play`, puis Pause / Seek / Stop /
  *    SetVolume / GetPositionInfo.
  * Le flux d'origine est envoyé tel quel (les TV lisent le MPEG-TS `.ts` et le MP4).
  */
-import { NativeModules, Platform } from 'react-native';
-import dgram from 'react-native-udp';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Network from 'expo-network';
+import { Platform } from 'react-native';
 
 import type { CastController, CastPlaybackState } from './castSession';
 
@@ -37,24 +39,11 @@ export interface DlnaMedia {
   isLive: boolean;
 }
 
-/** Sous-ensemble utilisé du socket `react-native-udp` (ses types n'exposent pas l'EventEmitter). */
-interface UdpSocketLike {
-  on(event: 'message', listener: (msg: { toString: (encoding?: string) => string }) => void): void;
-  on(event: 'error', listener: (error: unknown) => void): void;
-  bind(port: number, callback: () => void): void;
-  send(msg: string, offset: undefined, length: undefined, port: number, address: string, callback: () => void): void;
-  close(): void;
-}
-
-const SSDP_ADDRESS = '239.255.255.250';
-const SSDP_PORT = 1900;
-const SEARCH_TARGET = 'urn:schemas-upnp-org:device:MediaRenderer:1';
-const DESCRIPTION_TIMEOUT_MS = 4000;
 const SOAP_TIMEOUT_MS = 8000;
 const POLL_MS = 2000;
 
-/** Module UDP natif présent (build EAS) et pas sur une TV. */
-export const isDlnaAvailable = () => Platform.OS !== 'web' && !Platform.isTV && !!NativeModules.UdpSockets;
+/** Mobile uniquement (ni web, ni TV). */
+export const isDlnaAvailable = () => Platform.OS !== 'web' && !Platform.isTV;
 
 // --- XML minimal (descriptions UPnP et réponses SOAP) ---------------------------------------
 
@@ -92,10 +81,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
   }
 }
 
-async function describe(location: string): Promise<DlnaDevice | null> {
-  const response = await fetchWithTimeout(location, {}, DESCRIPTION_TIMEOUT_MS);
-  if (!response.ok) return null;
-  const xml = await response.text();
+function parseDescription(xml: string, location: string): DlnaDevice | null {
   const base = tag(xml, 'URLBase') || location;
   const services = [...xml.matchAll(/<(?:[\w-]+:)?service>([\s\S]*?)<\/(?:[\w-]+:)?service>/gi)].map((m) => ({
     type: tag(m[1], 'serviceType') ?? '',
@@ -113,81 +99,146 @@ async function describe(location: string): Promise<DlnaDevice | null> {
   };
 }
 
-// --- Découverte SSDP --------------------------------------------------------------------------
+// --- Découverte par balayage HTTP du sous-réseau --------------------------------------------
 
 /**
- * Recherche les TV DLNA pendant `durationMs` ; chaque appareil est signalé dès
- * que sa description est lue. Renvoie la fonction d'arrêt.
+ * Adresses de description UPnP connues des renderers vidéo (Samsung, Sony, Panasonic, LG,
+ * box Android / Kodi, serveurs UPnP génériques). Aucun socket UDP : seulement `fetch`.
+ */
+const DESCRIPTION_PROBES: { port: number; paths: string[] }[] = [
+  { port: 9197, paths: ['/dmr'] }, // Samsung (Tizen)
+  { port: 7676, paths: ['/smp_14_', '/smp_15_', '/smp_16_'] }, // Samsung (anciens modèles)
+  { port: 52323, paths: ['/dmr.xml', '/MediaRenderer/desc.xml'] }, // Sony Bravia
+  { port: 55000, paths: ['/dmr.xml'] }, // Panasonic Viera
+  { port: 1257, paths: ['/'] }, // LG (Netcast)
+  { port: 49152, paths: ['/description.xml', '/rootDesc.xml', '/dmr.xml'] }, // libupnp / LG webOS / Philips
+  { port: 49153, paths: ['/description.xml', '/rootDesc.xml'] },
+  { port: 49154, paths: ['/description.xml'] },
+  { port: 1400, paths: ['/xml/device_description.xml'] }, // renderers type Sonos/compatibles
+  { port: 8200, paths: ['/rootDesc.xml'] },
+];
+const KNOWN_STORAGE_KEY = 'icntv.dlna.knownLocations';
+const PROBE_TIMEOUT_MS = 1500;
+const SCAN_CONCURRENCY = 24;
+
+/** Description lue mais pas un renderer (ou erreur) : `null`. */
+async function probe(location: string, isClosed: () => boolean): Promise<DlnaDevice | null> {
+  if (isClosed()) return null;
+  try {
+    const response = await fetchWithTimeout(location, {}, PROBE_TIMEOUT_MS);
+    if (!response.ok) return null;
+    const xml = await response.text();
+    if (!/MediaRenderer/i.test(xml)) return null;
+    return parseDescription(xml, location);
+  } catch {
+    return null;
+  }
+}
+
+/** Sonde un hôte : chaque port n'est essayé sur ses autres chemins que s'il répond. */
+async function probeHost(ip: string, isClosed: () => boolean): Promise<{ device: DlnaDevice; location: string } | null> {
+  const results = await Promise.all(
+    DESCRIPTION_PROBES.map(async ({ port, paths }) => {
+      for (const path of paths) {
+        const location = `http://${ip}:${port}${path}`;
+        const device = await probe(location, isClosed);
+        if (device) return { device, location };
+        if (isClosed()) return null;
+      }
+      return null;
+    }),
+  );
+  return results.find((r) => r !== null) ?? null;
+}
+
+async function loadKnownLocations(): Promise<string[]> {
+  try {
+    const raw = await AsyncStorage.getItem(KNOWN_STORAGE_KEY);
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+async function rememberLocation(location: string): Promise<void> {
+  const list = await loadKnownLocations();
+  if (list.includes(location)) return;
+  await AsyncStorage.setItem(KNOWN_STORAGE_KEY, JSON.stringify([location, ...list].slice(0, 12))).catch(() => undefined);
+}
+
+/** Les 254 adresses du /24 du téléphone (le sien exclu), voisins proches en premier. */
+async function subnetHosts(): Promise<string[]> {
+  const state = await Network.getNetworkStateAsync();
+  if (state.type !== Network.NetworkStateType.WIFI && state.type !== Network.NetworkStateType.ETHERNET) return [];
+  const ip = await Network.getIpAddressAsync();
+  const m = /^(\d+\.\d+\.\d+)\.(\d+)$/.exec(ip);
+  if (!m || ip === '0.0.0.0') return [];
+  const own = Number(m[2]);
+  const hosts: number[] = [];
+  for (let h = 1; h <= 254; h++) if (h !== own) hosts.push(h);
+  // Box et TV ont souvent des adresses basses : on commence par elles, puis par les voisines.
+  hosts.sort((a, b) => Math.min(a, Math.abs(a - own)) - Math.min(b, Math.abs(b - own)));
+  return hosts.map((h) => `${m[1]}.${h}`);
+}
+
+/**
+ * Recherche les TV DLNA du Wi-Fi pendant `durationMs` au maximum : TV déjà connues
+ * d'abord (instantané), puis balayage HTTP du sous-réseau. Chaque appareil est
+ * signalé dès que sa description est lue. Renvoie la fonction d'arrêt.
  */
 export function discoverDlnaDevices(
   onDevice: (device: DlnaDevice) => void,
   options: { durationMs?: number; onDone?: () => void } = {},
 ): () => void {
-  const { durationMs = 6000, onDone } = options;
-  if (!isDlnaAvailable()) {
-    onDone?.();
-    return () => undefined;
-  }
-  const seenLocations = new Set<string>();
-  const seenDevices = new Set<string>();
+  const { durationMs = 20000, onDone } = options;
   let closed = false;
-  let socket: UdpSocketLike | null = null;
-  const timers: ReturnType<typeof setTimeout>[] = [];
+  const seenDevices = new Set<string>();
+  const isClosed = () => closed;
 
   const stop = () => {
     if (closed) return;
     closed = true;
-    timers.forEach(clearTimeout);
-    try {
-      socket?.close();
-    } catch {
-      // déjà fermé
-    }
+    clearTimeout(deadline);
     onDone?.();
   };
+  const deadline = setTimeout(stop, durationMs);
 
-  const search = [
-    'M-SEARCH * HTTP/1.1',
-    `HOST: ${SSDP_ADDRESS}:${SSDP_PORT}`,
-    'MAN: "ssdp:discover"',
-    'MX: 2',
-    `ST: ${SEARCH_TARGET}`,
-    '',
-    '',
-  ].join('\r\n');
+  const found = (device: DlnaDevice, location: string) => {
+    if (closed || seenDevices.has(device.id)) return;
+    seenDevices.add(device.id);
+    onDevice(device);
+    void rememberLocation(location);
+  };
 
-  try {
-    socket = dgram.createSocket({ type: 'udp4', reusePort: true }) as unknown as UdpSocketLike;
-    socket.on('error', () => stop());
-    socket.on('message', (msg) => {
-      const text = msg.toString('utf8');
-      const location = /^location:\s*(.+)$/im.exec(text)?.[1]?.trim();
-      if (!location || seenLocations.has(location)) return;
-      seenLocations.add(location);
-      void describe(location)
-        .then((device) => {
-          if (!device || closed || seenDevices.has(device.id)) return;
-          seenDevices.add(device.id);
-          onDevice(device);
-        })
-        .catch(() => undefined);
-    });
-    socket.bind(0, () => {
-      if (closed || !socket) return;
-      // Trois envois : l'UDP peut perdre des paquets.
-      [0, 700, 1600].forEach((delay) =>
-        timers.push(
-          setTimeout(() => {
-            if (closed || !socket) return;
-            socket.send(search, undefined, undefined, SSDP_PORT, SSDP_ADDRESS, () => undefined);
-          }, delay),
-        ),
-      );
-    });
-    timers.push(setTimeout(stop, durationMs));
-  } catch {
+  if (!isDlnaAvailable()) {
     stop();
+    return stop;
   }
+
+  void (async () => {
+    try {
+      const known = await loadKnownLocations();
+      await Promise.all(
+        known.map(async (location) => {
+          const device = await probe(location, isClosed);
+          if (device) found(device, location);
+        }),
+      );
+      const queue = await subnetHosts();
+      const worker = async () => {
+        while (!closed && queue.length > 0) {
+          const ip = queue.shift() as string;
+          const hit = await probeHost(ip, isClosed);
+          if (hit) found(hit.device, hit.location);
+        }
+      };
+      await Promise.all(Array.from({ length: SCAN_CONCURRENCY }, worker));
+    } catch {
+      // réseau indisponible : fin de la recherche
+    }
+    stop();
+  })();
   return stop;
 }
 

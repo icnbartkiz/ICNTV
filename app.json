@@ -65,7 +65,14 @@
         "react-native-google-cast",
         {
           "receiverAppId": "CC1AD845",
-          "expandedController": false
+          "expandedController": false,
+          "androidPlayServicesCastFrameworkVersion": "21.5.0"
+        }
+      ],
+      [
+        "./plugins/withCastFrameworkVersion",
+        {
+          "version": "21.5.0"
         }
       ]
     ],
