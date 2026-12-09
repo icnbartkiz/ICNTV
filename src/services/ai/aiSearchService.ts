@@ -3,10 +3,10 @@
  *
  * - Clé : personnalisée (SecureStore) > `EXPO_PUBLIC_AI_API_KEY` (.env / EAS).
  *   Aucune clé : analyse hors-ligne uniquement.
- * - Endpoint officiel `v1beta/models/{model}:generateContent`, clé passée dans
- *   l'en-tête `X-goog-api-key`. Formats acceptés : `AIza…` (clé classique, aussi
- *   ajoutée en `?key=` dans l'URL) et `AQ.…` (nouveau format AI Studio : JAMAIS
- *   dans l'URL, en-tête uniquement). La clé est nettoyée (espaces, guillemets).
+ * - Endpoint officiel `v1beta/models/{model}:generateContent`, SANS paramètre
+ *   `?key=` (les clés `AQ.…` reçoivent un 401 si la clé est dans l'URL) : la clé
+ *   part uniquement dans l'en-tête `x-goog-api-key`, pour tous les formats
+ *   (`AQ.…` comme `AIza…`). La clé est nettoyée (espaces, guillemets).
  * - Modèles : `gemini-flash-latest`, repli `gemini-2.5-flash` puis
  *   `gemini-3.5-flash-lite` (recommandé par l'API quand 2.5 est retiré), puis
  *   parseur local hors-ligne (réseau, quota, clé refusée, réponse illisible).
@@ -31,11 +31,8 @@ export function cleanApiKey(raw: string | null | undefined): string {
 /** Clé par défaut, fournie par l'environnement de build (jamais écrite dans le code). */
 export const DEFAULT_AI_API_KEY = cleanApiKey(process.env.EXPO_PUBLIC_AI_API_KEY);
 
-/** URL generateContent : `?key=` uniquement pour une clé classique `AIza…`, jamais pour `AQ.…`. */
-function generateUrl(model: string, apiKey: string): string {
-  const url = `${API_BASE}/${model}:generateContent`;
-  return apiKey.startsWith('AIza') ? `${url}?key=${encodeURIComponent(apiKey)}` : url;
-}
+/** URL generateContent exacte, jamais de `?key=` (clé dans l'en-tête `x-goog-api-key`). */
+const generateUrl = (model: string) => `${API_BASE}/${model}:generateContent`;
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const AI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'] as const;
@@ -76,15 +73,18 @@ async function resolveKey(): Promise<{ key: string; source: AiKeySource }> {
 
 export interface AiKeyInfo {
   source: AiKeySource;
-  /** « ••••VWA » : jamais la clé complète à l'écran. */
+  /** Clé active masquée (« AQ.Ab8...JI0A ») : jamais la clé complète à l'écran. */
   masked: string;
+  /** Clé intégrée au build (`EXPO_PUBLIC_AI_API_KEY`) masquée, `''` si le secret était vide. */
+  buildMasked: string;
 }
 
-export const maskKey = (key: string) => `••••${key.slice(-4)}`;
+/** « AQ.Ab8...JI0A » : début et fin seulement, jamais la clé complète à l'écran. */
+export const maskKey = (key: string) => (key.length > 12 ? `${key.slice(0, 6)}...${key.slice(-4)}` : `••••${key.slice(-2)}`);
 
 export async function getAiKeyInfo(): Promise<AiKeyInfo> {
   const { key, source } = await resolveKey();
-  return { source, masked: key ? maskKey(key) : '' };
+  return { source, masked: key ? maskKey(key) : '', buildMasked: DEFAULT_AI_API_KEY ? maskKey(DEFAULT_AI_API_KEY) : '' };
 }
 
 /** Enregistre une clé personnalisée, ou `null` pour revenir à la clé intégrée. */
@@ -174,12 +174,12 @@ async function generate(model: string, rawKey: string, body: unknown, signal?: A
   const apiKey = cleanApiKey(rawKey);
   const timeout = createTimeoutSignal(TIMEOUT_MS, signal);
   try {
-    const response = await fetch(generateUrl(model, apiKey), {
+    const response = await fetch(generateUrl(model), {
       method: 'POST',
       signal: timeout.signal,
       headers: {
         'Content-Type': 'application/json',
-        'X-goog-api-key': apiKey,
+        'x-goog-api-key': apiKey,
       },
       body: JSON.stringify(body),
     });
@@ -268,32 +268,42 @@ export interface AiKeyTestResult {
   message: string;
   model?: string;
   latencyMs?: number;
+  /** Code HTTP reçu (200, 400, 401, 403, 429…), absent sans réponse du serveur. */
+  status?: number;
 }
 
-/** Vérifie une clé (ou la clé active) par une vraie requête generateContent. */
+/**
+ * Test minimal (« Réponds OK ») d'une clé (ou de la clé active) : vraie requête
+ * generateContent, statut exact renvoyé (« Succès 200 » ou détail HTTP).
+ */
 export async function testAiKey(candidate?: string): Promise<AiKeyTestResult> {
   const key = cleanApiKey(candidate) || (await resolveKey()).key;
-  if (!key) return { ok: false, message: 'Aucune clé IA configurée (EXPO_PUBLIC_AI_API_KEY ou clé personnalisée).' };
+  if (!key) return { ok: false, message: 'Aucune clé détectée (secret vide au build et aucune clé saisie sur l’appareil).' };
   const body = {
-    contents: [{ role: 'user', parts: [{ text: 'Réponds uniquement par le mot OK.' }] }],
+    contents: [{ role: 'user', parts: [{ text: 'Réponds OK' }] }],
     generationConfig: { temperature: 0, maxOutputTokens: 64 },
   };
-  let lastError = 'IA injoignable.';
+  let last: AiKeyTestResult = { ok: false, message: 'Gemini injoignable.' };
   for (const model of modelOrder()) {
     const started = Date.now();
+    const success = (): AiKeyTestResult => {
+      failedModels.delete(model);
+      const latencyMs = Date.now() - started;
+      return { ok: true, status: 200, model, latencyMs, message: `Succès 200 · ${model} · ${latencyMs} ms` };
+    };
     try {
       await generate(model, key, body);
-      failedModels.delete(model);
-      return { ok: true, model, latencyMs: Date.now() - started, message: `Connexion réussie (${model}, ${Date.now() - started} ms).` };
+      return success();
     } catch (error) {
+      // Réponse 200 mais texte vide (jetons consommés par le raisonnement) : la clé fonctionne.
+      if (error instanceof NetworkError && error.code === 'parse') return success();
       noteFailure(model, error);
-      lastError = `${model} : ${error instanceof Error ? error.message : String(error)}`;
+      const status = error instanceof NetworkError ? error.status : undefined;
+      const detail = error instanceof Error ? error.message : String(error);
+      last = { ok: false, status, model, message: `${status ? `HTTP ${status}` : 'Sans réponse'} · ${model} · ${detail}` };
+      // Clé refusée : inutile d'essayer un autre modèle.
       if (error instanceof NetworkError && error.code === 'auth') break;
-      // Réponse vide (jetons consommés par le raisonnement) : la clé fonctionne.
-      if (error instanceof NetworkError && error.code === 'parse') {
-        return { ok: true, model, latencyMs: Date.now() - started, message: `Connexion réussie (${model}).` };
-      }
     }
   }
-  return { ok: false, message: lastError };
+  return last;
 }

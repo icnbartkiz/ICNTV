@@ -7,9 +7,11 @@ import { getAiKeyInfo, setAiApiKey, testAiKey, type AiKeyInfo } from '@/services
 import { colors } from '@/theme';
 
 /**
- * Clé Google AI Studio de la recherche IA : clé intégrée active par défaut,
- * clé personnalisée (vérifiée puis stockée dans SecureStore), retour à la clé
- * intégrée et test de connexion en direct.
+ * Options techniques avancées — clé Google AI Studio (Gemini) :
+ * - clé chargée au build (`EXPO_PUBLIC_AI_API_KEY`, masquée) ou « Aucune clé détectée » ;
+ * - clé collée sur l'appareil (format `AQ.…` ou `AIza…`), vérifiée puis stockée
+ *   dans SecureStore, sans recompiler l'APK ; retour à la clé du build ;
+ * - « Tester la connexion Gemini » : appel minimal, statut exact (Succès 200 ou détail HTTP).
  */
 export function AiKeySection() {
   const [info, setInfo] = useState<AiKeyInfo | null>(null);
@@ -45,13 +47,18 @@ export function AiKeySection() {
     setMessage({ text: 'Clé personnalisée supprimée : retour à la clé par défaut (si elle est configurée).', ok: true });
   };
 
+  /** Teste la clé saisie si le champ est rempli, sinon la clé active. */
   const test = async () => {
     setBusy('test');
     setMessage(null);
     try {
-      const result = await testAiKey();
+      const typed = value.trim();
+      const result = await testAiKey(typed || undefined);
+      const target = typed ? 'Clé saisie' : 'Clé active';
       setMessage({
-        text: result.ok ? `✓ ${result.message}` : `✗ ${result.message} La recherche IA utilisera l'analyse hors-ligne.`,
+        text: result.ok
+          ? `✓ ${target} : ${result.message}`
+          : `✗ ${target} : ${result.message}${typed ? '' : " La recherche IA utilisera l'analyse hors-ligne."}`,
         ok: result.ok,
       });
     } finally {
@@ -61,14 +68,20 @@ export function AiKeySection() {
 
   return (
     <View style={styles.root}>
-      <Text style={styles.section}>Recherche IA (Google AI Studio)</Text>
+      <Text style={styles.section}>⚙️ Options techniques avancées</Text>
+      <Text style={styles.subsection}>Recherche IA (Google AI Studio / Gemini)</Text>
+      <Text style={styles.help}>
+        Clé chargée au build :{' '}
+        <Text style={styles.mono}>{info === null ? '…' : info.buildMasked || 'Aucune clé détectée'}</Text>
+        {info && !info.buildMasked ? ' (secret GitHub EXPO_PUBLIC_AI_API_KEY vide au moment du build)' : ''}
+      </Text>
       <Text style={[styles.status, info?.source === 'none' && { color: colors.warning }]}>
         {info === null
           ? '…'
           : info.source === 'custom'
-            ? `✓ Clé personnalisée active (${info.masked})`
+            ? `✓ Clé collée sur l’appareil active (${info.masked})`
             : info.source === 'default'
-              ? `✓ Clé par défaut active (${info.masked})`
+              ? `✓ Clé du build active (${info.masked})`
               : 'Aucune clé IA : saisissez une clé Google AI Studio pour activer Gemini.'}
       </Text>
       <Text style={styles.help}>
@@ -76,7 +89,7 @@ export function AiKeySection() {
         réseau ou en cas de quota atteint, une analyse hors-ligne prend le relais.
       </Text>
       <TextField
-        label="Clé API Gemini (optionnelle)"
+        label="Coller une clé API Gemini sur cet appareil (optionnel)"
         value={value}
         onChangeText={setValue}
         autoCapitalize="none"
@@ -85,7 +98,7 @@ export function AiKeySection() {
       />
       {message ? <Text style={[styles.help, { color: message.ok ? colors.success : colors.danger }]}>{message.text}</Text> : null}
       <View style={styles.row}>
-        <Button label="🔌 Tester la clé IA" variant="secondary" onPress={() => void test()} loading={busy === 'test'} disabled={busy !== null} />
+        <Button label="🔌 Tester la connexion Gemini" variant="secondary" onPress={() => void test()} loading={busy === 'test'} disabled={busy !== null} />
         <Button
           label="Vérifier et enregistrer"
           onPress={() => void save()}
@@ -109,6 +122,16 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '800',
     marginTop: 8,
+  },
+  subsection: {
+    color: colors.text,
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  mono: {
+    color: colors.text,
+    fontFamily: 'monospace',
+    fontWeight: '700',
   },
   status: {
     color: colors.success,

@@ -101,9 +101,10 @@ export default function SettingsScreen() {
 
       <VpnSection />
 
-      <TmdbKeySection />
-
+      {/* Options techniques avancées : clé Gemini (titre de section), puis clé TMDB. */}
       <AiKeySection />
+
+      <TmdbKeySection />
 
       {pinPrompt}
     </Screen>
