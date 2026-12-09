@@ -1,4 +1,4 @@
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
 import { router } from 'expo-router';
 
 import { Button } from '@/components/Button';
@@ -41,70 +41,83 @@ export default function SettingsScreen() {
 
   return (
     <Screen scroll edges={TAB_EDGES}>
-      {isTV ? <Text style={styles.title}>Paramètres ICNTV</Text> : null}
-      <Text style={styles.section}>Contrôle parental</Text>
-      <Text style={styles.help}>
-        {profile.hasParentalPin
-          ? '🔒 Un code PIN parental protège les catégories verrouillées de ce profil.'
-          : "Aucun code PIN parental. Les catégories adultes détectées sont verrouillées par défaut : définissez un code pour pouvoir les ouvrir."}
-      </Text>
-      <Text style={styles.help}>
-        Pour verrouiller une catégorie (TV en direct, Films ou Séries), ouvrez une playlist puis
-        faites un appui long sur la catégorie (ou utilisez le bouton 🔓 / 🔒) : vous pouvez la
-        protéger par code PIN, retirer son verrouillage ou modifier le code.
-      </Text>
-      <View style={styles.row}>
-        {profile.hasParentalPin ? (
-          <>
+      {/*
+        TV : le focus reste dans la colonne des réglages. ▲ en haut, ▼ en bas et ▶ ne
+        sortent jamais vers le menu latéral ; seul ◀ depuis la colonne de gauche y retourne.
+        `autoFocus` : en revenant du menu, le dernier réglage focalisé reprend le focus.
+      */}
+      <TVFocusGuideView
+        autoFocus={isTV}
+        trapFocusUp={isTV}
+        trapFocusDown={isTV}
+        trapFocusRight={isTV}
+        style={styles.content}
+      >
+        {isTV ? <Text style={styles.title}>Paramètres ICNTV</Text> : null}
+        <Text style={styles.section}>Contrôle parental</Text>
+        <Text style={styles.help}>
+          {profile.hasParentalPin
+            ? '🔒 Un code PIN parental protège les catégories verrouillées de ce profil.'
+            : "Aucun code PIN parental. Les catégories adultes détectées sont verrouillées par défaut : définissez un code pour pouvoir les ouvrir."}
+        </Text>
+        <Text style={styles.help}>
+          Pour verrouiller une catégorie (TV en direct, Films ou Séries), ouvrez une playlist puis
+          faites un appui long sur la catégorie (ou utilisez le bouton 🔓 / 🔒) : vous pouvez la
+          protéger par code PIN, retirer son verrouillage ou modifier le code.
+        </Text>
+        <View style={styles.row}>
+          {profile.hasParentalPin ? (
+            <>
+              <Button
+                label="Modifier le code PIN"
+                onPress={() => void changePin()}
+                hasTVPreferredFocus
+              />
+              <Button label="Supprimer le code PIN" variant="danger" onPress={() => void removePin()} />
+            </>
+          ) : (
             <Button
-              label="Modifier le code PIN"
-              onPress={() => void changePin()}
+              label="Définir le code PIN parental"
+              onPress={() => void defineNew()}
               hasTVPreferredFocus
             />
-            <Button label="Supprimer le code PIN" variant="danger" onPress={() => void removePin()} />
-          </>
-        ) : (
+          )}
+        </View>
+
+        <Text style={styles.section}>Profil « {profile.name} »</Text>
+        <Text style={styles.help}>
+          Historique, reprise de lecture, Ma Liste et chaînes récentes sont propres à ce profil. Les
+          playlists accessibles se règlent dans « Modifier le profil » ou dans chaque playlist.
+        </Text>
+        <View style={styles.row}>
           <Button
-            label="Définir le code PIN parental"
-            onPress={() => void defineNew()}
-            hasTVPreferredFocus
+            label="Modifier le profil"
+            variant="secondary"
+            onPress={() => router.push({ pathname: '/profile-editor', params: { id: profile.id } })}
           />
-        )}
-      </View>
+          <Button label="👥 Changer de profil" variant="secondary" onPress={signOut} />
+          <Button
+            label="Effacer l'historique"
+            variant="secondary"
+            onPress={() =>
+              void clearHistory(profile.id).then(() =>
+                Alert.alert('Historique', "L'historique de ce profil a été effacé."),
+              )
+            }
+          />
+        </View>
 
-      <Text style={styles.section}>Profil « {profile.name} »</Text>
-      <Text style={styles.help}>
-        Historique, reprise de lecture, Ma Liste et chaînes récentes sont propres à ce profil. Les
-        playlists accessibles se règlent dans « Modifier le profil » ou dans chaque playlist.
-      </Text>
-      <View style={styles.row}>
-        <Button
-          label="Modifier le profil"
-          variant="secondary"
-          onPress={() => router.push({ pathname: '/profile-editor', params: { id: profile.id } })}
-        />
-        <Button label="👥 Changer de profil" variant="secondary" onPress={signOut} />
-        <Button
-          label="Effacer l'historique"
-          variant="secondary"
-          onPress={() =>
-            void clearHistory(profile.id).then(() =>
-              Alert.alert('Historique', "L'historique de ce profil a été effacé."),
-            )
-          }
-        />
-      </View>
+        <SyncSection />
 
-      <SyncSection />
+        <PlaybackSection />
 
-      <PlaybackSection />
+        <VpnSection />
 
-      <VpnSection />
+        {/* Options techniques avancées : clé Gemini (titre de section), puis clé TMDB. */}
+        <AiKeySection />
 
-      {/* Options techniques avancées : clé Gemini (titre de section), puis clé TMDB. */}
-      <AiKeySection />
-
-      <TmdbKeySection />
+        <TmdbKeySection />
+      </TVFocusGuideView>
 
       {pinPrompt}
     </Screen>
@@ -112,6 +125,9 @@ export default function SettingsScreen() {
 }
 
 const styles = StyleSheet.create({
+  content: {
+    gap: 16,
+  },
   title: {
     color: colors.text,
     fontSize: 26,

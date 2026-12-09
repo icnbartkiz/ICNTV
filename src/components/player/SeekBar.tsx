@@ -3,15 +3,16 @@ import {
   PanResponder,
   StyleSheet,
   Text,
-  TVFocusGuideView,
   useTVEventHandler,
   View,
   type GestureResponderEvent,
+  type HostInstance,
   type LayoutChangeEvent,
 } from 'react-native';
 import type { VideoPlayer } from 'expo-video';
 
 import { Focusable } from '../Focusable';
+import { FocusSentinel, useFocusSentinels } from './tvFocus';
 import { formatClock, formatTimecode, playerControls } from './playerControls';
 import { colors } from '@/theme';
 
@@ -26,8 +27,13 @@ const SEEK_HOLD_MAX_MS = 3000;
 const TV_COMMIT_DELAY_MS = 500;
 /** TV : deux appuis plus rapprochés = appui répété / maintenu (cumul +15 s → +30 s → +60 s). */
 const TV_REPEAT_GAP_MS = 1500;
-/** TV : cadence maximale des paliers pendant l'appui maintenu (répétition de touche). */
-const TV_MIN_STEP_INTERVAL_MS = 120;
+/**
+ * TV : anti-rebond. Un même appui arrive à la fois par `useTVEventHandler` et par
+ * la sentinelle de focus : un seul saut. Limite aussi la cadence en appui maintenu.
+ */
+const TV_DEBOUNCE_MS = 150;
+/** TV : la barre a perdu le focus (passage par une sentinelle) ; s'il ne revient pas, la rafale est appliquée. */
+const TV_BLUR_GRACE_MS = 350;
 const BUBBLE_WIDTH = 210;
 
 /** Saut cumulé lisible : `+15s`, `-30s`, `+2 min 15s`. */
@@ -266,9 +272,9 @@ export function useTvSeekAccumulator(
   const press = (dir: 1 | -1): boolean => {
     const b = burst.current;
     const now = Date.now();
+    if (now - b.lastStepAt < TV_DEBOUNCE_MS) return false;
     const repeated = dir === b.dir && now - b.lastAt < TV_REPEAT_GAP_MS;
     b.lastAt = now;
-    if (repeated && now - b.lastStepAt < TV_MIN_STEP_INTERVAL_MS) return false;
     const inBurst = b.timer !== null;
     b.repeat = repeated ? b.repeat + 1 : 0;
     b.dir = dir;
@@ -336,25 +342,48 @@ function TvSeekBar({
   });
   const focused = timelineFocused;
 
+  // Focus à 3 zones : [◀ sentinelle] [barre] [▶ sentinelle] ; ▼ descend vers les boutons.
+  const barRef = useRef<HostInstance>(null);
+  const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (blurTimer.current) clearTimeout(blurTimer.current);
+    },
+    [],
+  );
+  const sentinels = useFocusSentinels(barRef, (dir) => {
+    if (seeker.press(dir)) onActivity();
+  });
+
   const position = seeker.position;
   return (
-    // Gauche / droite restent sur la barre (sinon le focus partirait vers un bouton).
-    <TVFocusGuideView trapFocusLeft trapFocusRight style={styles.tvGuide}>
+    <View style={styles.tvGuide}>
+      <FocusSentinel onFocus={sentinels.onLeftFocus} />
       <Focusable
+        ref={barRef}
         focusable
         hasTVPreferredFocus={hasTVPreferredFocus}
         focusScale={1}
         style={styles.tvArea}
         focusedStyle={styles.tvAreaFocused}
         onFocus={() => {
+          if (blurTimer.current) clearTimeout(blurTimer.current);
+          blurTimer.current = null;
           focusedRef.current = true;
           setTimelineFocused(true);
           onActivity();
         }}
         onBlur={() => {
           focusedRef.current = false;
-          setTimelineFocused(false);
-          seeker.flush();
+          sentinels.onTargetBlur();
+          // Passage éclair par une sentinelle : la barre reste « active » et la rafale continue.
+          if (blurTimer.current) clearTimeout(blurTimer.current);
+          blurTimer.current = setTimeout(() => {
+            blurTimer.current = null;
+            if (focusedRef.current) return;
+            setTimelineFocused(false);
+            seeker.flush();
+          }, TV_BLUR_GRACE_MS);
         }}
         onPress={() => seeker.flush()}
         accessibilityRole="adjustable"
@@ -378,7 +407,8 @@ function TvSeekBar({
           />
         </View>
       </Focusable>
-    </TVFocusGuideView>
+      <FocusSentinel onFocus={sentinels.onRightFocus} />
+    </View>
   );
 }
 
@@ -465,8 +495,11 @@ const styles = StyleSheet.create({
   },
   tvGuide: {
     flex: 1,
+    flexDirection: 'row',
+    alignItems: 'stretch',
   },
   tvArea: {
+    flex: 1,
     borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 10,

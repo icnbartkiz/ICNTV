@@ -1,10 +1,11 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode, type Ref } from 'react';
 import {
   Animated,
   Pressable,
   StyleSheet,
   type PressableProps,
   type StyleProp,
+  type HostInstance,
   type ViewStyle,
 } from 'react-native';
 
@@ -22,6 +23,8 @@ export interface FocusableProps extends Omit<PressableProps, 'style' | 'children
   /** Zoom au focus (1 = aucun). */
   focusScale?: number;
   children: ReactNode | ((state: FocusState) => ReactNode);
+  /** Vue native du Pressable (focus impératif TV : `requestTVFocus`). */
+  ref?: Ref<HostInstance>;
 }
 
 /**
@@ -62,7 +65,9 @@ export function Focusable({
 
   return (
     <Pressable
-      focusable={!disabled}
+      // Désactivé pendant qu'il a le focus (chargement, bouton grisé après un clic) : il le
+      // garde, sinon Android TV le renverrait au premier élément de l'écran (menu latéral).
+      focusable={!disabled || focused}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityState={{ disabled: !!disabled }}

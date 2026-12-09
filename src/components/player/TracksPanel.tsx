@@ -7,6 +7,7 @@ import { Focusable } from '../Focusable';
 import { playerControls } from './playerControls';
 import { LIVE_FORMAT_LABELS } from '@/services/playback';
 import {
+  capConnection,
   capHeightFor,
   describeEstimate,
   QUALITY_LABELS,
@@ -139,7 +140,7 @@ export function TracksPanel({
 
   const levels = qualityLevels(videoTracks);
   const playing = videoTrack?.size?.height ? qualityName(videoTrack.size.height) : null;
-  const activeCap = capHeightFor(settings.videoQuality, estimate?.connection ?? null, settings.dataSaver);
+  const activeCap = capHeightFor(settings.videoQuality, capConnection(estimate), settings.dataSaver);
 
   let options: Option[] = [];
   let header = '';

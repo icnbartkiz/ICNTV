@@ -8,7 +8,9 @@
  *   réseau (expo-network) donne une estimation prudente.
  * - Classes : Faible < 4 Mb/s, Moyenne 4–12 Mb/s, Rapide > 12 Mb/s.
  * - Plafond initial en mode Auto : 720p (faible), 1080p (moyenne), aucun /
- *   4K (rapide) ; 480p (SD) en mode Économie de données.
+ *   4K (rapide) ; 480p (SD) en mode Économie de données. Seule une mesure
+ *   réelle (ou des coupures constatées) plafonne : une simple supposition
+ *   « Wi-Fi = moyenne » ne bride plus une TV 4K à 1080p (sauf réseau mobile).
  * - Échelle de repli anti-buffering : 4K → 1080p → 720p → SD.
  */
 import { useSyncExternalStore } from 'react';
@@ -77,6 +79,16 @@ export function capHeightFor(pref: QualityPreference, connection: ConnectionClas
   return null;
 }
 
+/**
+ * Classe de connexion utilisable pour plafonner le mode Auto : mesure réelle
+ * ou coupures constatées, ou réseau mobile ; jamais une supposition Wi-Fi.
+ */
+export function capConnection(e: BandwidthEstimate | null | undefined): ConnectionClass | null {
+  if (!e) return null;
+  if (e.source === 'measured') return e.connection;
+  return e.connection === 'slow' ? 'slow' : null;
+}
+
 /** Taille passée à `player.maxResolution` (16:9). */
 export const sizeForHeight = (height: number | null) =>
   height ? { width: Math.round((height * 16) / 9), height } : null;
@@ -117,7 +129,8 @@ export function useBandwidthEstimate(): BandwidthEstimate | null {
 export function noteSlowPlayback(cappedHeight: number) {
   const connection: ConnectionClass = cappedHeight <= 720 ? 'slow' : 'medium';
   if (estimate && estimate.connection === connection) return;
-  setEstimate({ mbps: estimate?.mbps ?? null, connection, source: estimate?.source ?? 'network', at: Date.now() });
+  // Coupures réellement constatées : vaut mesure (le plafond Auto est conservé).
+  setEstimate({ mbps: estimate?.mbps ?? null, connection, source: 'measured', at: Date.now() });
 }
 
 // --- Mesure -------------------------------------------------------------------------------

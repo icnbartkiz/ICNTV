@@ -5,6 +5,7 @@ import { useVideoPlayer, type VideoPlayer, type VideoSource } from 'expo-video';
 
 import { playerControls } from '@/components/player/playerControls';
 import {
+  capConnection,
   capHeightFor,
   ensureBandwidthEstimate,
   getBandwidthEstimate,
@@ -172,7 +173,7 @@ export function useStreamPlayer(
         const measure = prefs.videoQuality === 'auto' && !prefs.dataSaver && isHlsUrl(url);
         const estimate = measure ? await ensureBandwidthEstimate(url) : getBandwidthEstimate();
         if (token !== s.token) return;
-        s.cap = capHeightFor(prefs.videoQuality, estimate?.connection ?? null, prefs.dataSaver);
+        s.cap = capHeightFor(prefs.videoQuality, capConnection(estimate), prefs.dataSaver);
         playerControls.setMaxResolution(player, sizeForHeight(s.cap));
       }
       await player.replaceAsync(buildVideoSource(url, title, agentIndex));
@@ -197,7 +198,7 @@ export function useStreamPlayer(
   useEffect(() => {
     if (!adaptive) return;
     const s = session.current;
-    s.cap = capHeightFor(settings.videoQuality, getBandwidthEstimate()?.connection ?? null, settings.dataSaver);
+    s.cap = capHeightFor(settings.videoQuality, capConnection(getBandwidthEstimate()), settings.dataSaver);
     playerControls.setMaxResolution(player, sizeForHeight(s.cap));
   }, [adaptive, player, settings.videoQuality, settings.dataSaver]);
 

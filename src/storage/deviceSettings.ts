@@ -44,8 +44,11 @@ export const RECOMMENDED_VIDEO_SETTINGS = {
   liveFormat: 'auto',
 } as const satisfies Partial<DeviceSettings>;
 
-/** Incrémenter pour réappliquer une fois les réglages recommandés à tous les appareils. */
-const VIDEO_DEFAULTS_VERSION = 1;
+/**
+ * Incrémenter pour réappliquer une fois les réglages recommandés à tous les appareils.
+ * v2 : qualité Auto rétablie après le plafond 1080p implicite, langue française.
+ */
+const VIDEO_DEFAULTS_VERSION = 2;
 
 let current: DeviceSettings = DEFAULT_DEVICE_SETTINGS;
 let loaded: Promise<DeviceSettings> | null = null;
@@ -59,7 +62,12 @@ export function loadDeviceSettings(): Promise<DeviceSettings> {
     current = { ...DEFAULT_DEVICE_SETTINGS, ...saved };
     // Migration unique : anciens réglages (SD forcé, économie de données, TS/HLS forcé) → Auto.
     if ((saved.videoDefaultsVersion ?? 0) < VIDEO_DEFAULTS_VERSION) {
-      current = { ...current, ...RECOMMENDED_VIDEO_SETTINGS, videoDefaultsVersion: VIDEO_DEFAULTS_VERSION };
+      current = {
+        ...current,
+        ...RECOMMENDED_VIDEO_SETTINGS,
+        trailerLanguage: DEFAULT_DEVICE_SETTINGS.trailerLanguage,
+        videoDefaultsVersion: VIDEO_DEFAULTS_VERSION,
+      };
       await writeJson(storageKeys.deviceSettings, current).catch(() => undefined);
     }
     emit();

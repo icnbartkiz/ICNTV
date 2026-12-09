@@ -7,8 +7,11 @@
  *   `?key=` (les clés `AQ.…` reçoivent un 401 si la clé est dans l'URL) : la clé
  *   part uniquement dans l'en-tête `x-goog-api-key`, pour tous les formats
  *   (`AQ.…` comme `AIza…`). La clé est nettoyée (espaces, guillemets).
- * - Cascade de modèles (`GEMINI_MODELS`) : `gemini-3.8-flash`, puis
- *   `gemini-flash-latest`, puis `gemini-2.5-flash`. Modèle retiré (HTTP 404),
+ * - Modèles découverts dynamiquement (`resolveAvailableGeminiModels`) : liste
+ *   `GET v1beta/models` (cache 12 h par clé), modèles `generateContent` de la
+ *   famille `flash` classés du plus récent au plus ancien ; liste statique
+ *   `gemini-flash-latest`, `gemini-2.5-flash` si le listing échoue. Aucun nom
+ *   de modèle n'est imposé : un modèle retiré disparaît du listing. Modèle retiré (HTTP 404),
  *   surcharge (503 « high demand »), quota (429), délai ou erreur réseau :
  *   bascule silencieuse sur le modèle suivant ; le
  *   parseur local hors-ligne n'intervient qu'une fois toute la liste épuisée
@@ -38,8 +41,16 @@ export const DEFAULT_AI_API_KEY = cleanApiKey(process.env.EXPO_PUBLIC_AI_API_KEY
 const generateUrl = (model: string) => `${API_BASE}/${model}:generateContent`;
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-/** Cascade des modèles actifs (Google AI Studio), du préféré au dernier recours. */
-export const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash'] as const;
+/** Repli si le listing des modèles échoue (réseau, droits de la clé). */
+export const FALLBACK_GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash'];
+/** Ordre préféré quand ces modèles sont proposés par l'API ; les autres `gemini-*-flash` suivent. */
+const PREFERRED_GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-flash-latest'];
+/** Nombre maximal de modèles essayés par requête (temps de réponse borné). */
+const MAX_CASCADE = 4;
+const MODELS_CACHE_MS = 12 * 3_600_000;
+/** Listing en échec : la liste statique est gardée 5 min avant un nouvel essai. */
+const MODELS_FAILURE_CACHE_MS = 5 * 60_000;
+const LIST_TIMEOUT_MS = 8_000;
 const TIMEOUT_MS = 15_000;
 /** Modèle introuvable / retiré (404) : mis de côté longtemps. */
 const MODEL_MISSING_MS = 10 * 60_000;
@@ -49,11 +60,77 @@ const MODEL_BUSY_MS = 2 * 60_000;
 /** Modèles en échec récent : fin de la mise à l'écart. */
 const failedModels = new Map<string, number>();
 
+// --- Découverte des modèles -------------------------------------------------------------
+
+interface GeminiModelInfo {
+  name?: string;
+  supportedGenerationMethods?: string[];
+}
+
+const modelsCache = new Map<string, { models: string[]; expires: number }>();
+
+/** `gemini-2.5-flash-lite-preview-06-17` → [2, 5] ; `gemini-flash-latest` → [] */
+const versionOf = (id: string) => (/^gemini-(\d+)(?:\.(\d+))?/.exec(id) ?? []).slice(1).map((n) => Number(n ?? 0));
+
+/** Classement : préférés d'abord, puis version décroissante, stable avant preview, complet avant lite. */
+export function rankGeminiModels(ids: string[]): string[] {
+  const flash = [...new Set(ids)].filter(
+    (id) => /^gemini-/.test(id) && /flash/.test(id) && !/(image|tts|audio|live|embedding|thinking|8b)/.test(id),
+  );
+  const preferred = PREFERRED_GEMINI_MODELS.filter((id) => flash.includes(id));
+  const others = flash
+    .filter((id) => !preferred.includes(id))
+    .sort((a, b) => {
+      const [va, vb] = [versionOf(a), versionOf(b)];
+      for (let i = 0; i < 2; i++) if ((vb[i] ?? -1) !== (va[i] ?? -1)) return (vb[i] ?? -1) - (va[i] ?? -1);
+      const rank = (id: string) => (/(preview|exp)/.test(id) ? 2 : 0) + (/lite/.test(id) ? 1 : 0);
+      return rank(a) - rank(b) || a.localeCompare(b);
+    });
+  return [...preferred, ...others];
+}
+
+/**
+ * Modèles `generateContent` réellement disponibles pour cette clé, du préféré
+ * au dernier recours (cache mémoire 12 h par clé). Ne rejette jamais : liste
+ * statique `FALLBACK_GEMINI_MODELS` si le listing échoue.
+ */
+export async function resolveAvailableGeminiModels(apiKey: string): Promise<string[]> {
+  const key = cleanApiKey(apiKey);
+  const cached = modelsCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.models;
+  const timeout = createTimeoutSignal(LIST_TIMEOUT_MS);
+  try {
+    const ids: string[] = [];
+    let pageToken = '';
+    for (let page = 0; page < 5; page++) {
+      const url = `${API_BASE}?pageSize=1000${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+      const response = await fetch(url, { signal: timeout.signal, headers: { 'x-goog-api-key': key } });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = (await response.json()) as { models?: GeminiModelInfo[]; nextPageToken?: string };
+      for (const m of data.models ?? []) {
+        if (m.name && m.supportedGenerationMethods?.includes('generateContent')) ids.push(m.name.replace(/^models\//, ''));
+      }
+      pageToken = data.nextPageToken ?? '';
+      if (!pageToken) break;
+    }
+    const ranked = rankGeminiModels(ids);
+    if (ranked.length === 0) throw new Error('aucun modèle flash');
+    modelsCache.set(key, { models: ranked, expires: Date.now() + MODELS_CACHE_MS });
+    return ranked;
+  } catch {
+    modelsCache.set(key, { models: FALLBACK_GEMINI_MODELS, expires: Date.now() + MODELS_FAILURE_CACHE_MS });
+    return FALLBACK_GEMINI_MODELS;
+  } finally {
+    timeout.cleanup();
+  }
+}
+
 /** Modèles à essayer dans l'ordre de la cascade, ceux en échec récent en dernier (jamais retirés). */
-function modelOrder(): string[] {
+async function modelOrder(apiKey: string): Promise<string[]> {
+  const models = (await resolveAvailableGeminiModels(apiKey)).slice(0, MAX_CASCADE);
   const now = Date.now();
-  const healthy = GEMINI_MODELS.filter((m) => (failedModels.get(m) ?? 0) <= now);
-  return [...healthy, ...GEMINI_MODELS.filter((m) => !healthy.includes(m))];
+  const healthy = models.filter((m) => (failedModels.get(m) ?? 0) <= now);
+  return [...healthy, ...models.filter((m) => !healthy.includes(m))];
 }
 
 /** Erreur passagère propre au modèle ou au réseau : on bascule sur le modèle suivant. */
@@ -255,7 +332,7 @@ export async function interpretQuery(query: string, signal?: AbortSignal): Promi
   };
 
   let lastError = 'IA injoignable.';
-  for (const model of modelOrder()) {
+  for (const model of await modelOrder(key)) {
     try {
       const raw = sanitizeAiFilters(parseJson(await generate(model, key, body, signal)));
       // Thème oublié par l'IA mais reconnu par le dictionnaire local (religion, espace…) : on le garde.
@@ -298,7 +375,7 @@ export async function testAiKey(candidate?: string): Promise<AiKeyTestResult> {
     generationConfig: { temperature: 0, maxOutputTokens: 64 },
   };
   let last: AiKeyTestResult = { ok: false, message: 'Gemini injoignable.' };
-  for (const model of modelOrder()) {
+  for (const model of await modelOrder(key)) {
     const started = Date.now();
     const success = (): AiKeyTestResult => {
       failedModels.delete(model);

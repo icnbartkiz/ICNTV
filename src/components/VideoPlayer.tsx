@@ -10,6 +10,7 @@ import {
   useTVEventHandler,
   useWindowDimensions,
   View,
+  type HostInstance,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -22,6 +23,7 @@ import { Focusable } from './Focusable';
 import { EpgProgressBar, formatRange } from './epg/EpgViews';
 import { SeekBar, SeekHud, useTvSeekAccumulator } from './player/SeekBar';
 import { TracksPanel } from './player/TracksPanel';
+import { FocusSentinel, useFocusSentinels } from './player/tvFocus';
 import { effectiveDuration, formatClock, playerControls } from './player/playerControls';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { onCastCommand, onCastIncoming } from '@/services/cast/castService';
@@ -341,34 +343,24 @@ function FullscreenPlayer({
       <View style={styles.videoLayer}>
         <VideoView
           player={player}
+          // Jamais de focus D-Pad sur la vidéo : il reste sur les zones de contrôle.
+          focusable={false}
           style={videoStyle}
           nativeControls={false}
           contentFit={ratio === 'fit' ? 'contain' : ratio === 'fill' ? 'cover' : 'fill'}
         />
       </View>
 
-      {/* Surface d'interaction : gestes tactiles, ou cible de focus TV quand l'overlay est masqué. */}
+      {/* Surface d'interaction : gestes tactiles, ou focus TV à 3 zones quand l'overlay est masqué. */}
       {isTV ? (
-        <Focusable
-          style={StyleSheet.absoluteFill}
-          focusable={!overlayVisible}
-          hasTVPreferredFocus={!overlayVisible}
-          focusScale={1}
-          focusedStyle={styles.noFocusRing}
-          onPress={showOverlay}
-          accessibilityLabel="Afficher les contrôles"
-        >
-          <View />
-        </Focusable>
+        !overlayVisible ? (
+          <HiddenOverlaySeek player={player} knownDuration={knownDuration} canSeek={!isLive} onPress={showOverlay} />
+        ) : null
       ) : (
         <View style={StyleSheet.absoluteFill} {...gestures.panHandlers} />
       )}
 
       <PlayerStatus player={player} onRetry={onRetry} />
-
-      {isTV && !isLive && !overlayVisible ? (
-        <HiddenOverlaySeek player={player} knownDuration={knownDuration} />
-      ) : null}
 
       {notice ? <NoticeToast key={notice.id} text={notice.text} /> : null}
 
@@ -582,7 +574,18 @@ function PlayerOverlay({
  * affichent brièvement « +15s → 00:12:45 ». La position affichée reste
  * verrouillée 1,2 s sur la cible (`timeUpdate` ne l'écrase pas).
  */
-function HiddenOverlaySeek({ player, knownDuration }: { player: ExpoVideoPlayer; knownDuration: number }) {
+function HiddenOverlaySeek({
+  player,
+  knownDuration,
+  canSeek,
+  onPress,
+}: {
+  player: ExpoVideoPlayer;
+  knownDuration: number;
+  /** Direct : pas de seek, ◀ / ▶ sans effet (▲ / ▼ zappent). */
+  canSeek: boolean;
+  onPress: () => void;
+}) {
   const time = useEvent(player, 'timeUpdate', {
     currentTime: player.currentTime,
     currentLiveTimestamp: null,
@@ -599,6 +602,16 @@ function HiddenOverlaySeek({ player, knownDuration }: { player: ExpoVideoPlayer;
     return () => clearTimeout(timer);
   }, [hud]);
 
+  const seekByDelta = (dir: 1 | -1) => {
+    if (canSeek && seeker.press(dir)) setHud((h) => ({ id: (h?.id ?? 0) + 1, dir }));
+  };
+
+  // [◀ sentinelle] [zone centrale, focus verrouillé] [▶ sentinelle] : la touche déplace le
+  // focus natif sur une sentinelle, qui saute puis rend le focus au centre.
+  const centerRef = useRef<HostInstance>(null);
+  const sentinels = useFocusSentinels(centerRef, seekByDelta);
+
+  // En parallèle : touches reçues directement (anti-rebond 150 ms dans `press`, un seul saut).
   useTVEventHandler((event) => {
     if (Number(event.eventKeyAction) === 1) return;
     const dir =
@@ -607,11 +620,30 @@ function HiddenOverlaySeek({ player, knownDuration }: { player: ExpoVideoPlayer;
         : event.eventType === 'left' || event.eventType === 'rewind'
           ? -1
           : 0;
-    if (dir !== 0 && seeker.press(dir)) setHud((h) => ({ id: (h?.id ?? 0) + 1, dir }));
+    if (dir !== 0) seekByDelta(dir);
   });
 
-  if (!hud && seeker.target === null) return null;
-  return <SeekHud position={seeker.position} duration={duration} buffered={time.bufferedPosition} delta={seeker.delta} />;
+  const showHud = canSeek && (hud !== null || seeker.target !== null);
+  return (
+    <>
+      <View style={styles.focusZones}>
+        {canSeek ? <FocusSentinel onFocus={sentinels.onLeftFocus} /> : null}
+        <Pressable
+          ref={centerRef}
+          focusable
+          hasTVPreferredFocus
+          style={styles.focusCenter}
+          onBlur={sentinels.onTargetBlur}
+          onPress={onPress}
+          accessibilityLabel="Afficher les contrôles"
+        />
+        {canSeek ? <FocusSentinel onFocus={sentinels.onRightFocus} /> : null}
+      </View>
+      {showHud ? (
+        <SeekHud position={seeker.position} duration={duration} buffered={time.bufferedPosition} delta={seeker.delta} />
+      ) : null}
+    </>
+  );
 }
 
 /** Message discret (3 s) en haut de l'écran, au-dessus de l'overlay. */
@@ -765,6 +797,14 @@ function useMobileGestures(options: GestureOptions) {
 let brightnessValue = 0.5;
 
 const styles = StyleSheet.create({
+  /** TV, overlay masqué : [◀ sentinelle] [centre] [▶ sentinelle] sur tout l'écran. */
+  focusZones: {
+    ...FILL,
+    flexDirection: 'row',
+  },
+  focusCenter: {
+    flex: 1,
+  },
   preview: {
     backgroundColor: '#000',
     overflow: 'hidden',
@@ -783,11 +823,6 @@ const styles = StyleSheet.create({
   ratio169: {
     width: '100%',
     aspectRatio: 16 / 9,
-  },
-  noFocusRing: {
-    borderColor: 'transparent',
-    shadowOpacity: 0,
-    elevation: 0,
   },
   statusLayer: {
     ...FILL,

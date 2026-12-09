@@ -50,7 +50,6 @@ export function PlaybackSection() {
         label="⚡ Rétablir les réglages vidéo recommandés (Auto)"
         variant="secondary"
         onPress={() => void resetVideoSettings()}
-        disabled={isRecommended}
       />
       <Text style={styles.help}>
         {isRecommended
@@ -62,6 +61,8 @@ export function PlaybackSection() {
       <SegmentedTabs<VideoQualityPreference>
         value={settings.videoQuality}
         onChange={(videoQuality) => void updateDeviceSettings({ videoQuality })}
+        // Jamais de changement au simple passage du focus D-Pad (« 1080p » choisi en traversant la ligne).
+        changeOnFocus={false}
         options={QUALITY_PREFERENCES.map((value) => ({ value, label: QUALITY_LABELS[value] }))}
       />
       <Text style={styles.help}>
@@ -81,6 +82,7 @@ export function PlaybackSection() {
       <SegmentedTabs<LiveFormatPreference>
         value={settings.liveFormat}
         onChange={(liveFormat) => void updateDeviceSettings({ liveFormat })}
+        changeOnFocus={false}
         options={(Object.keys(LIVE_FORMAT_LABELS) as LiveFormatPreference[]).map((value) => ({
           value,
           label: LIVE_FORMAT_LABELS[value],
@@ -92,6 +94,7 @@ export function PlaybackSection() {
       <SegmentedTabs<TrailerLanguage>
         value={settings.trailerLanguage}
         onChange={(trailerLanguage) => void updateDeviceSettings({ trailerLanguage })}
+        changeOnFocus={false}
         options={[
           { value: 'fr', label: 'Français (VF/VOSTFR)' },
           { value: 'en', label: 'Anglais (en-US)' },
@@ -106,6 +109,7 @@ export function PlaybackSection() {
       <SegmentedTabs<PlayerPreference>
         value={settings.player}
         onChange={(player) => void updateDeviceSettings({ player })}
+        changeOnFocus={false}
         options={[
           { value: 'internal', label: 'Lecteur intégré ICNTV (ExoPlayer)' },
           { value: 'external', label: 'Lecteur externe (VLC, MX Player…)' },
