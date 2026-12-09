@@ -205,8 +205,13 @@ export function matchCredit(index: MediaIndex, credit: CreditLike): IndexedMedia
   const titles = [credit.title, credit.original_title, credit.name, credit.original_name]
     .filter((t): t is string => !!t)
     .map(normalizeForMatch);
+  // Titre normalisé COMPLET identique (tags [FR] / [4K] retirés par cleanMediaTitle), jamais de
+  // correspondance partielle ; un titre local portant un autre identifiant TMDB est écarté.
   for (const key of new Set(titles)) {
-    const candidates = (index.byTitle.get(key) ?? []).filter((c) => c.kind === kind);
+    if (key.length < 2) continue;
+    const candidates = (index.byTitle.get(key) ?? []).filter(
+      (c) => c.kind === kind && (!c.tmdbId || c.tmdbId === credit.id),
+    );
     const match = candidates.find((c) => !c.year || !year || Math.abs(c.year - year) <= 1);
     if (match) return match;
   }

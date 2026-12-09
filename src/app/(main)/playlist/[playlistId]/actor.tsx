@@ -23,6 +23,7 @@ import {
   type TmdbPerson,
 } from '@/services/metadata/tmdb';
 import { colors } from '@/theme';
+import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 import { openDetail } from '@/utils/discoveryNavigation';
 import { formatDate } from '@/utils/format';
 import { parseYear } from '@/utils/mediaTitle';
@@ -31,6 +32,12 @@ import { goBack } from '@/utils/navigation';
 /** `playlistId` : playlist d'origine (mise en avant), ou `all` depuis la recherche globale. */
 type Params = { playlistId: string; name: string; tmdbId?: string; photo?: string };
 type SortMode = 'popularity' | 'date';
+/** « Disponibles sur ICNTV » (correspondances exactes) ou « Filmographie complète ». */
+type ViewMode = 'available' | 'all';
+
+const AVAILABLE_BADGE = '✓ Disponible dans votre catalogue';
+const ROW_GAP = 14;
+const ROW_PADDING = 6;
 
 type Credit = FilmographyCredit;
 
@@ -61,6 +68,8 @@ export default function ActorDetailScreen() {
   const [data, setData] = useState<ActorData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sort, setSort] = useState<SortMode>('popularity');
+  /** `null` : automatique (« Disponibles » s'il y en a, sinon la filmographie complète). */
+  const [chosenView, setView] = useState<ViewMode | null>(null);
   const [bioExpanded, setBioExpanded] = useState(false);
 
   useEffect(() => {
@@ -126,6 +135,7 @@ export default function ActorDetailScreen() {
   }, [data?.credits, sort]);
 
   const open = (m: DiscoveryItem) => openDetail(m);
+  const view: ViewMode = chosenView ?? (available.length === 0 && (data?.credits.length ?? 0) > 0 ? 'all' : 'available');
 
   if (error) return <ErrorView message={error} onRetry={() => goBack()} />;
   if (!data) {
@@ -192,44 +202,16 @@ export default function ActorDetailScreen() {
           </View>
         </View>
 
-        <Text style={styles.section}>
-          ✅ Disponible dans {data.multiPlaylist ? 'vos playlists' : 'votre playlist'} ({available.length})
-        </Text>
-        {available.length === 0 ? (
-          <Text style={styles.muted}>
-            {data.tmdbEnabled
-              ? 'Aucun titre de votre playlist ne correspond à cette personne.'
-              : 'Aucune correspondance trouvée avec les informations de la playlist.'}
-          </Text>
-        ) : (
-          <FlatList
-            horizontal
-            data={available}
-            keyExtractor={(m) => m.key}
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.row}
-            renderItem={({ item: m, index }) => (
-              <FocusableCard
-                variant="poster"
-                isTV={isTV}
-                title={m.title}
-                subtitle={[m.kind === 'vod' ? 'Film' : 'Série', m.year, data.multiPlaylist ? m.playlist.name : null]
-                  .filter(Boolean)
-                  .join(' · ')}
-                imageUri={m.poster}
-                rating={m.rating}
-                color={colors.surfaceAlt}
-                hasTVPreferredFocus={index === 0}
-                onPress={() => open(m)}
-                style={{ width: posterW, height: posterW * 1.5 }}
-              />
-            )}
-          />
-        )}
-
         <View style={styles.sectionHeader}>
-          <Text style={styles.section}>Filmographie complète</Text>
-          {sortedCredits.length > 0 ? (
+          <SegmentedTabs<ViewMode>
+            value={view}
+            onChange={setView}
+            options={[
+              { value: 'available', label: `✅ Disponibles sur ICNTV (${available.length})` },
+              { value: 'all', label: `🎬 Filmographie complète (${sortedCredits.length})` },
+            ]}
+          />
+          {view === 'all' && sortedCredits.length > 0 ? (
             <SegmentedTabs<SortMode>
               value={sort}
               onChange={setSort}
@@ -240,18 +222,54 @@ export default function ActorDetailScreen() {
             />
           ) : null}
         </View>
-        {sortedCredits.length > 0 ? (
+
+        {view === 'available' ? (
+          available.length === 0 ? (
+            <Text style={styles.muted}>
+              {data.tmdbEnabled
+                ? 'Aucun titre de vos playlists ne correspond exactement à la filmographie de cette personne.'
+                : 'Aucune correspondance trouvée avec les informations de la playlist.'}
+            </Text>
+          ) : (
+            <FlatList
+              horizontal
+              data={available}
+              keyExtractor={(m) => m.key}
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.row}
+              getItemLayout={(_, index) => ({ length: posterW + ROW_GAP, offset: ROW_PADDING + (posterW + ROW_GAP) * index, index })}
+              {...LIST_PERFORMANCE}
+              renderItem={({ item: m, index }) => (
+                <FocusableCard
+                  variant="poster"
+                  isTV={isTV}
+                  title={m.title}
+                  subtitle={[m.kind === 'vod' ? 'Film' : 'Série', m.year, data.multiPlaylist ? m.playlist.name : null]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  imageUri={m.poster}
+                  rating={m.rating}
+                  color={colors.surfaceAlt}
+                  badge={AVAILABLE_BADGE}
+                  hasTVPreferredFocus={index === 0}
+                  onPress={() => open(m)}
+                  style={{ width: posterW, height: posterW * 1.5 }}
+                />
+              )}
+            />
+          )
+        ) : sortedCredits.length > 0 ? (
           <FlatList
             horizontal
             data={sortedCredits}
             keyExtractor={filmographyKey}
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.row}
-            initialNumToRender={8}
-            windowSize={5}
+            getItemLayout={(_, index) => ({ length: posterW + ROW_GAP, offset: ROW_PADDING + (posterW + ROW_GAP) * index, index })}
+            {...LIST_PERFORMANCE}
             renderItem={({ item: c }) => {
+              // Uniquement les correspondances exactes (ID TMDB ou titre complet identique).
               const match = data.creditMatches.get(matchKey(c));
-              const playable = match;
               const year = creditYear(c);
               return (
                 <FocusableCard
@@ -261,10 +279,10 @@ export default function ActorDetailScreen() {
                   subtitle={[year, c.media_type === 'tv' ? 'Série' : null, c.roles.join(' / ')].filter(Boolean).join(' · ')}
                   imageUri={tmdbImage(c.poster_path, 'w342')}
                   color={colors.surface}
-                  badge={playable ? 'Disponible' : undefined}
+                  badge={match ? AVAILABLE_BADGE : undefined}
                   rating={c.vote_average}
-                  onPress={playable ? () => open(playable) : undefined}
-                  style={{ width: posterW, height: posterW * 1.5, opacity: playable ? 1 : 0.75 }}
+                  onPress={match ? () => open(match) : undefined}
+                  style={{ width: posterW, height: posterW * 1.5, opacity: match ? 1 : 0.75 }}
                 />
               );
             }}
@@ -372,8 +390,8 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   row: {
-    gap: 14,
+    gap: ROW_GAP,
     paddingVertical: 12,
-    paddingHorizontal: 6,
+    paddingHorizontal: ROW_PADDING,
   },
 });

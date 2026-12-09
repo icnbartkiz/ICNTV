@@ -9,6 +9,7 @@
 import { getCategories } from './catalog';
 import { findByLocalCast, getMediaIndex, matchCredit, type IndexedMedia, type MediaIndex } from './mediaIndex';
 import { rememberTmdbRating } from './ratings';
+import { languageSignals, matchesLanguage, type ContentLanguage } from './catalog/languageDetector';
 import {
   getMovieDetails,
   getSeriesDetails,
@@ -228,6 +229,20 @@ const resolvedDetails = new Map<string, MediaDetails | SeriesDetails>();
 
 /** Fiche en cache (synopsis, genres TMDB…), ou `undefined` si jamais ouverte. */
 export const getCachedDetails = (key: string): MediaDetails | SeriesDetails | undefined => resolvedDetails.get(key);
+
+/** Signaux de langue d'un titre : tags du nom brut et de la catégorie IPTV. */
+export const itemLanguageSignals = (item: Pick<DiscoveryItem, 'item' | 'categoryName'>) =>
+  languageSignals(item.item.name, item.categoryName);
+
+/**
+ * Le titre est-il disponible dans cette langue ? Tags IPTV, sinon langue
+ * originale TMDB (fiche en cache, ou `originalLanguage` fourni par `/discover`).
+ * Langue inconnue : écarté (filtre strict).
+ */
+export function itemMatchesLanguage(item: DiscoveryItem, language: ContentLanguage, originalLanguage?: string): boolean {
+  const original = originalLanguage ?? getCachedDetails(item.key)?.originalLanguage;
+  return matchesLanguage(itemLanguageSignals(item), language, original);
+}
 
 /** Complète un élément avec sa fiche (backdrop, synopsis, durée, genres, note…). */
 export function withDetails(item: DiscoveryItem, details: MediaDetails): DiscoveryItem {
@@ -558,7 +573,7 @@ export const EXCLUDED_GENRE_LABELS: Record<ExcludedGenre, string> = {
 };
 
 const EXCLUDED_PATTERNS: Record<ExcludedGenre, RegExp> = {
-  horror: /horr|[eé]pouvante|slasher|zombie|terreur|gore|frisson|peur/i,
+  horror: /horr|[eé]pouvante|slasher|zombie|terreur|gore|frisson|\bpeur\b/i,
   thriller: /thriller|suspense/i,
 };
 
@@ -592,6 +607,8 @@ export interface SurpriseFilters {
    */
   moodMatch: 'all' | 'any';
   duration: 'short' | 'standard' | 'any';
+  /** Langue audio (tags IPTV, sinon langue originale TMDB) ; `null` : toutes. */
+  language: ContentLanguage | null;
 }
 
 /**
@@ -617,6 +634,7 @@ function eligible(
     return false;
   }
   if (filters.person && !filters.person.keys.has(base.key)) return false;
+  if (filters.language && !itemMatchesLanguage(base, filters.language)) return false;
   if (!inPeriod(item.year, filters.period)) return false;
   if (hasExcludedGenre(item, filters.excluded)) return false;
   return matchesMoods(item, filters);
@@ -748,6 +766,8 @@ export async function pickSuggestion(
       const item = details ? withDetails(c.item, details) : c.item;
       // La fiche peut révéler un genre exclu (genres TMDB) ou corriger l'année.
       if (hasExcludedGenre(item, filters.excluded) || !inPeriod(item.year ?? c.item.year, filters.period)) continue;
+      // Langue originale révélée par la fiche TMDB (titres sans tag de langue).
+      if (filters.language && !itemMatchesLanguage(c.item, filters.language, details?.originalLanguage)) continue;
       const suggestion: Suggestion = { item, details };
       const minutes = item.durationMin;
       const durationOk = maxMinutes === Infinity || (minutes !== undefined && minutes <= maxMinutes);

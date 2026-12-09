@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Image, StyleSheet, Text, View } from 'react-native';
-import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useIsFocused, useLocalSearchParams } from 'expo-router';
 
 import { Focusable } from '@/components/Focusable';
 import { CHANNEL_ROW_HEIGHT, ChannelRow } from '@/components/live/ChannelRow';
@@ -15,6 +15,7 @@ import { listFavorites, toggleFavorite } from '@/storage/libraryRepository';
 import { getPlaylist } from '@/storage/playlistRepository';
 import { goBack, openMediaDetail } from '@/utils/navigation';
 import { colors } from '@/theme';
+import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 import type { CatalogItem, Category, ContentKind, Playlist } from '@/types/models';
 
 const ITEM_ROW_HEIGHT = 72;
@@ -60,6 +61,22 @@ export default function CategoryScreen() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- une seule demande par catégorie
   }, [category]);
+
+  // 1 bis. Retour sur l'écran après l'avoir quitté : catégorie reverrouillée, code de nouveau obligatoire
+  // (sauf retour de la fiche / du lecteur ouvert depuis cette catégorie, qui rétablit l'accès).
+  const focused = useIsFocused();
+  const accessible = parental.isAccessible(category);
+  useEffect(() => {
+    if (access !== 'granted' || !focused || accessible || !parental.ready) return;
+    let active = true;
+    void parental.requestAccess(category).then((granted) => {
+      if (active && !granted) goBack();
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- relancé seulement au retour sur l'écran
+  }, [access, focused, accessible, parental.ready]);
 
   // 2. Chargement des éléments.
   useEffect(() => {
@@ -114,7 +131,8 @@ export default function CategoryScreen() {
     <Screen>
       <Stack.Screen options={{ title: name }} />
 
-      {access === 'pending' ? (
+      {/* Contenu masqué tant que le code n'est pas validé pour cette visite de la catégorie. */}
+      {access === 'pending' || !accessible ? (
         <LoadingView label="Vérification du contrôle parental…" />
       ) : error ? (
         <ErrorView message={error} onRetry={retry} />
@@ -127,10 +145,7 @@ export default function CategoryScreen() {
           data={items}
           keyExtractor={(i) => i.id}
           getItemLayout={(_, index) => ({ length: rowHeight + 8, offset: (rowHeight + 8) * index, index })}
-          initialNumToRender={12}
-          maxToRenderPerBatch={12}
-          windowSize={7}
-          removeClippedSubviews
+          {...LIST_PERFORMANCE}
           contentContainerStyle={styles.list}
           renderItem={({ item, index }) => {
             const favorite = favoriteIds.has(`${item.kind}:${item.id}`);

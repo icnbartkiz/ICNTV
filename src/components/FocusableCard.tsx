@@ -52,6 +52,45 @@ export interface FocusableCardProps {
 /** Hauteur d'une ligne de titre sous l'affiche (`titleBelow`). */
 export const POSTER_TITLE_HEIGHT = { tv: 22, mobile: 20 } as const;
 
+/** Props d'affichage comparées strictement par `React.memo`. */
+const DATA_PROPS = [
+  'title',
+  'subtitle',
+  'color',
+  'hasTVPreferredFocus',
+  'isTV',
+  'variant',
+  'imageUri',
+  'badge',
+  'rating',
+  'progress',
+  'progressColor',
+  'imageFit',
+  'titleBelow',
+] as const satisfies readonly (keyof FocusableCardProps)[];
+const CALLBACK_PROPS = ['onPress', 'onLongPress', 'onFocus'] as const satisfies readonly (keyof FocusableCardProps)[];
+
+function sameStyle(a: StyleProp<ViewStyle>, b: StyleProp<ViewStyle>): boolean {
+  if (a === b) return true;
+  const fa = (StyleSheet.flatten(a) ?? {}) as Record<string, unknown>;
+  const fb = (StyleSheet.flatten(b) ?? {}) as Record<string, unknown>;
+  const keys = Object.keys(fa);
+  return keys.length === Object.keys(fb).length && keys.every((k) => fa[k] === fb[k]);
+}
+
+/**
+ * Comparaison stricte pour `React.memo` : titre, image, note, progression,
+ * badge… et dimensions. Les fonctions (recréées à chaque rendu des listes)
+ * ne comptent que par leur présence : elles dérivent des mêmes données, donc
+ * une carte inchangée n'est jamais redessinée pendant le scroll ou la
+ * navigation D-Pad. L'état « focus » est interne à la carte.
+ */
+export function areCardPropsEqual(prev: FocusableCardProps, next: FocusableCardProps): boolean {
+  for (const k of DATA_PROPS) if (prev[k] !== next[k]) return false;
+  for (const k of CALLBACK_PROPS) if (!prev[k] !== !next[k]) return false;
+  return sameStyle(prev.style, next.style);
+}
+
 const FOCUS_SCALE = 1.08;
 const FOCUS_COLOR = '#FFD54F';
 
@@ -133,7 +172,7 @@ export const FocusableCard = memo(function FocusableCard({
                   source={imageUri}
                   style={imageFit === 'contain' ? styles.containedImage : StyleSheet.absoluteFill}
                   contentFit={imageFit}
-                  transition={150}
+                  transition={120}
                   recyclingKey={imageUri}
                   cachePolicy="memory-disk"
                   onError={() => setImageFailed(true)}
@@ -218,7 +257,7 @@ export const FocusableCard = memo(function FocusableCard({
       )}
     </Pressable>
   );
-});
+}, areCardPropsEqual);
 
 const styles = StyleSheet.create({
   card: {
@@ -345,6 +384,8 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 6,
     right: 6,
+    // Badges longs (« ✓ Disponible dans votre catalogue ») : retour à la ligne.
+    maxWidth: '86%',
     backgroundColor: 'rgba(16,185,129,0.95)',
     borderRadius: 6,
     paddingHorizontal: 6,

@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -27,8 +26,6 @@ interface ProfileContextValue {
   deleteProfile: (id: string) => Promise<void>;
   setParentalPin: (id: string, pin: string | null) => Promise<void>;
   /** Déverrouillages de catégories valables jusqu'au changement de profil. */
-  isCategoryUnlocked: (key: string) => boolean;
-  markCategoryUnlocked: (key: string) => void;
 }
 
 const ProfileContext = createContext<ProfileContextValue | null>(null);
@@ -38,7 +35,6 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [lastProfileId, setLastProfileId] = useState<string | null>(null);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
-  const unlockedCategories = useRef(new Set<string>());
 
   const reload = useCallback(async () => {
     setProfiles(await repo.listProfiles());
@@ -57,14 +53,12 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const selectProfile = useCallback((id: string) => {
-    unlockedCategories.current.clear();
     setActiveProfileId(id);
     setLastProfileId(id);
     void repo.setLastProfileId(id);
   }, []);
 
   const signOut = useCallback(() => {
-    unlockedCategories.current.clear();
     setActiveProfileId(null);
   }, []);
 
@@ -94,10 +88,6 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       setParentalPin: async (id, pin) => {
         await repo.setParentalPin(id, pin);
         await reload();
-      },
-      isCategoryUnlocked: (key) => unlockedCategories.current.has(key),
-      markCategoryUnlocked: (key) => {
-        unlockedCategories.current.add(key);
       },
     }),
     [ready, profiles, lastProfileId, activeProfileId, selectProfile, signOut, reload],

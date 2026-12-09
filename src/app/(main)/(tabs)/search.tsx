@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 
@@ -8,14 +8,26 @@ import { LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
 import { AiSearchPanel } from '@/components/search/AiSearchPanel';
+import { FilterChipRow, LANGUAGE_OPTIONS, type ChipOption } from '@/components/search/FilterChipRow';
+import { Focusable } from '@/components/Focusable';
+import { KeyboardSafeContainer } from '@/components/ui/KeyboardSafeContainer';
 import { runAiSearch, setSearchMode, useAiSearchStore, type SearchMode } from '@/services/ai/aiSearchStore';
 import { PeopleRow } from '@/components/search/PeopleRow';
 import { useActiveProfile } from '@/context/ProfileContext';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { sourcesLabel, type DedupedMedia } from '@/services/mediaDedup';
 import { hasTmdbKey, searchTmdbPeople, tmdbImage, type TmdbPersonHit } from '@/services/metadata/tmdb';
 import { resolveRating } from '@/services/ratings';
-import { loadSearchSources, searchAll, type SearchSources } from '@/services/search';
+import {
+  hasSearchFilters,
+  loadSearchSources,
+  NO_SEARCH_FILTERS,
+  searchAll,
+  type SearchFilters,
+  type SearchSources,
+  type SearchType,
+} from '@/services/search';
 import { colors } from '@/theme';
 import { openDetail } from '@/utils/discoveryNavigation';
 import { openPlayer } from '@/utils/navigation';
@@ -25,6 +37,15 @@ const MODE_OPTIONS: { value: SearchMode; label: string }[] = [
   { value: 'ai', label: '✨ Recherche IA' },
 ];
 
+const TYPE_OPTIONS: ChipOption<SearchType>[] = [
+  { value: 'all', label: 'Tout' },
+  { value: 'movie', label: '🎬 Films' },
+  { value: 'series', label: '🎞️ Séries' },
+  { value: 'live', label: '📺 Chaînes' },
+];
+
+/** Délai de saisie avant recalcul : la frappe ne bloque jamais le thread JS. */
+const QUERY_DEBOUNCE_MS = 250;
 const PEOPLE_DEBOUNCE_MS = 300;
 const MAX_PEOPLE = 12;
 
@@ -45,7 +66,9 @@ export default function SearchScreen() {
     if (params.q?.trim()) void runAiSearch(params.q);
   }, [params.mode, params.q]);
   const [query, setQuery] = useState('');
-  const deferredQuery = useDeferredValue(query);
+  const deferredQuery = useDebouncedValue(query, QUERY_DEBOUNCE_MS);
+  const [filters, setFilters] = useState<SearchFilters>(NO_SEARCH_FILTERS);
+  const filtered = hasSearchFilters(filters);
   const [sources, setSources] = useState<SearchSources | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -66,7 +89,11 @@ export default function SearchScreen() {
     }, [profile.id]),
   );
 
-  const results = useMemo(() => (sources ? searchAll(sources, deferredQuery) : null), [sources, deferredQuery]);
+  // Filtres en ET (type + langue) appliqués AVANT le classement : aucun résultat hors filtre.
+  const results = useMemo(
+    () => (sources ? searchAll(sources, deferredQuery, 40, filters) : null),
+    [sources, deferredQuery, filters],
+  );
 
   // Acteurs & réalisateurs (TMDB /search/person), en parallèle des résultats locaux.
   const [tmdb, setTmdb] = useState(false);
@@ -78,7 +105,8 @@ export default function SearchScreen() {
     };
   }, []);
   const peopleQuery = deferredQuery.trim();
-  const wantPeople = tmdb && peopleQuery.length >= 2;
+  // Personnes : sans objet quand un filtre (type, langue) restreint les résultats.
+  const wantPeople = tmdb && peopleQuery.length >= 2 && !filtered;
   const [peopleResponse, setPeopleResponse] = useState<{ query: string; people: TmdbPersonHit[] } | null>(null);
   useEffect(() => {
     if (!wantPeople) return;
@@ -108,17 +136,104 @@ export default function SearchScreen() {
       },
     });
 
-  const mediaCard = (d: DedupedMedia): RowCard => ({
-    key: d.key,
-    title: d.title,
-    subtitle: [d.year, d.categoryName, sourcesLabel(d)].filter(Boolean).join(' · '),
-    image: d.poster,
-    rating: resolveRating(d.key, d.rating),
-    onPress: () => openDetail(d),
-  });
+  // Cartes recalculées seulement quand les résultats changent (pas à chaque frappe).
+  const sections = useMemo(() => buildSections(results), [results]);
 
-  type Section = { key: string; title: string; variant: 'poster' | 'landscape'; cards: RowCard[] };
-  const sections: Section[] = results
+  const searching = deferredQuery.trim().length >= 2 || filtered;
+
+  return (
+    <Screen edges={TAB_EDGES}>
+      <KeyboardSafeContainer scroll={false} contentContainerStyle={styles.content}>
+      {isTV ? <Text style={styles.tvTitle}>Recherche</Text> : null}
+      <SegmentedTabs options={MODE_OPTIONS} value={mode} onChange={setSearchMode} changeOnFocus={false} />
+      {mode === 'ai' ? (
+        <AiSearchPanel profileId={profile.id} sources={sources} isTV={isTV} />
+      ) : (
+        <>
+        <TextField
+          label=""
+          value={query}
+          onChangeText={setQuery}
+          placeholder="🔍 Chaîne, film ou série…"
+          autoFocus={!isTV}
+          hasTVPreferredFocus={isTV}
+          returnKeyType="search"
+          autoCapitalize="none"
+          accessibilityLabel="Rechercher dans les chaînes, films et séries"
+        />
+        <FilterChipRow label="Type" options={TYPE_OPTIONS} value={filters.type} onChange={(type) => setFilters((f) => ({ ...f, type }))} />
+        <FilterChipRow
+          label="Langue"
+          options={LANGUAGE_OPTIONS}
+          value={filters.language}
+          onChange={(language) => setFilters((f) => ({ ...f, language }))}
+        />
+        {error ? (
+          <Text style={styles.error}>⚠️ {error}</Text>
+        ) : !sources ? (
+          <LoadingView label="Préparation de la recherche…" />
+        ) : !searching ? (
+          <Text style={styles.hint}>
+            Tapez au moins 2 lettres : la recherche couvre {sources.channels.length.toLocaleString('fr-FR')} chaînes et{' '}
+            {sources.catalog.items.length.toLocaleString('fr-FR')} films et séries de vos playlists.
+          </Text>
+        ) : sections.length === 0 && people.length === 0 ? (
+          peopleLoading ? (
+            <LoadingView label="Recherche des acteurs…" />
+          ) : filtered ? (
+            <View style={styles.empty}>
+              <Text style={styles.hint}>Aucun titre ne correspond à tous ces filtres.</Text>
+              <Focusable
+                onPress={() => setFilters(NO_SEARCH_FILTERS)}
+                focusScale={1.05}
+                accessibilityLabel="Réinitialiser les filtres"
+                style={styles.resetButton}
+              >
+                <Text style={styles.resetText}>↺ Réinitialiser les filtres</Text>
+              </Focusable>
+            </View>
+          ) : (
+          <Text style={styles.hint}>Aucun résultat pour « {deferredQuery.trim()} ».</Text>
+          )
+        ) : (
+          <ScrollView style={styles.results} contentContainerStyle={styles.resultsContent} keyboardShouldPersistTaps="handled">
+            {sections.map((s) => (
+              <View key={s.key} style={isTV ? styles.sectionTV : undefined}>
+                <MediaRow title={s.title} cards={s.cards} variant={s.variant} isTV={isTV} />
+              </View>
+            ))}
+            {people.length > 0 ? (
+              <View style={isTV ? styles.sectionTV : undefined}>
+                <PeopleRow
+                  title={`🎭 Acteurs & Réalisateurs (${people.length})`}
+                  people={people}
+                  isTV={isTV}
+                  onPress={openPerson}
+                />
+              </View>
+            ) : null}
+          </ScrollView>
+        )}
+        </>
+      )}
+      </KeyboardSafeContainer>
+    </Screen>
+  );
+}
+
+const mediaCard = (d: DedupedMedia): RowCard => ({
+  key: d.key,
+  title: d.title,
+  subtitle: [d.year, d.categoryName, sourcesLabel(d)].filter(Boolean).join(' · '),
+  image: d.poster,
+  rating: resolveRating(d.key, d.rating),
+  onPress: () => openDetail(d),
+});
+
+type Section = { key: string; title: string; variant: 'poster' | 'landscape'; cards: RowCard[] };
+
+function buildSections(results: ReturnType<typeof searchAll> | null): Section[] {
+  return results
     ? ([
         {
           key: 'channels',
@@ -146,66 +261,6 @@ export default function SearchScreen() {
         { key: 'series', title: `🎞️ Séries (${results.series.length})`, variant: 'poster', cards: results.series.map(mediaCard) },
       ] satisfies Section[]).filter((s) => s.cards.length > 0)
     : [];
-
-  const searching = deferredQuery.trim().length >= 2;
-
-  return (
-    <Screen edges={TAB_EDGES} contentStyle={styles.content}>
-      {isTV ? <Text style={styles.tvTitle}>Recherche</Text> : null}
-      <SegmentedTabs options={MODE_OPTIONS} value={mode} onChange={setSearchMode} changeOnFocus={false} />
-      {mode === 'ai' ? (
-        <AiSearchPanel profileId={profile.id} sources={sources} isTV={isTV} />
-      ) : (
-        <>
-        <TextField
-          label=""
-          value={query}
-          onChangeText={setQuery}
-          placeholder="🔍 Chaîne, film ou série…"
-          autoFocus={!isTV}
-          hasTVPreferredFocus={isTV}
-          returnKeyType="search"
-          autoCapitalize="none"
-          accessibilityLabel="Rechercher dans les chaînes, films et séries"
-        />
-        {error ? (
-          <Text style={styles.error}>⚠️ {error}</Text>
-        ) : !sources ? (
-          <LoadingView label="Préparation de la recherche…" />
-        ) : !searching ? (
-          <Text style={styles.hint}>
-            Tapez au moins 2 lettres : la recherche couvre {sources.channels.length.toLocaleString('fr-FR')} chaînes et{' '}
-            {sources.catalog.items.length.toLocaleString('fr-FR')} films et séries de vos playlists.
-          </Text>
-        ) : sections.length === 0 && people.length === 0 ? (
-          peopleLoading ? (
-            <LoadingView label="Recherche des acteurs…" />
-          ) : (
-          <Text style={styles.hint}>Aucun résultat pour « {deferredQuery.trim()} ».</Text>
-          )
-        ) : (
-          <ScrollView style={styles.results} contentContainerStyle={styles.resultsContent} keyboardShouldPersistTaps="handled">
-            {sections.map((s) => (
-              <View key={s.key} style={isTV ? styles.sectionTV : undefined}>
-                <MediaRow title={s.title} cards={s.cards} variant={s.variant} isTV={isTV} />
-              </View>
-            ))}
-            {people.length > 0 ? (
-              <View style={isTV ? styles.sectionTV : undefined}>
-                <PeopleRow
-                  title={`🎭 Acteurs & Réalisateurs (${people.length})`}
-                  people={people}
-                  isTV={isTV}
-                  onPress={openPerson}
-                />
-              </View>
-            ) : null}
-          </ScrollView>
-        )}
-        </>
-      )}
-    </Screen>
-  );
 }
 
 const styles = StyleSheet.create({
@@ -228,6 +283,21 @@ const styles = StyleSheet.create({
   },
   sectionTV: {
     marginHorizontal: -48,
+  },
+  empty: {
+    gap: 12,
+    alignItems: 'flex-start',
+  },
+  resetButton: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 999,
+    backgroundColor: colors.primary,
+  },
+  resetText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '800',
   },
   hint: {
     color: colors.textMuted,

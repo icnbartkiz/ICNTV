@@ -7,6 +7,7 @@
  */
 import { describeFilters, EMPTY_AI_FILTERS, type AiContentType, type AiFilters, type AiGenre } from './aiFilters';
 import { completeThemes, themesIn } from './aiThemes';
+import type { ContentLanguage } from '../catalog/languageDetector';
 
 /** Minuscules, sans accents, apostrophes et ponctuation → espaces. */
 function plain(value: string): string {
@@ -71,6 +72,22 @@ const MOVIE_INTENT = / (films?|movies?|cinema|long metrage|longs metrages)\b/;
 
 /** Fin d'une négation : ponctuation ou liaison vers un autre critère. */
 const NEGATION = / (?:sans|pas de|pas d|pas trop de|pas trop d|aucun|aucune|evite|eviter|sauf|hors|excepte|pas du tout de|ni) ((?:(?!(?:et|mais|avec|qui|que|pour|en|du|des|de|d|un|une|le|la|les|bien|recent|recents|ancien|anciens|court|courts|moins|plus|apres|avant|depuis|entre|annees|note|notes)\b)[a-z0-9]+ ?){1,4})/g;
+
+/** Langue demandée (« en arabe », « série turque », « film français », « en VF »…). */
+const LANGUAGE_WORDS: [ContentLanguage, RegExp][] = [
+  ['ar', / (arabe|arabes|arabic|egyptiens?|egyptiennes?|libanais|libanaises?|marocains?|marocaines?|algeriens?|algeriennes?|tunisiens?|tunisiennes?|syriens?|syriennes?|khaleeji)\b/],
+  ['tr', / (turcs?|turques?|turkish)\b/],
+  ['ko', / (coreens?|coreennes?|korean|k drama|kdrama)\b/],
+  ['ja', / (japonais|japonaises?|japanese)\b/],
+  ['hi', / (hindi|indiens?|indiennes?|bollywood)\b/],
+  ['es', / (espagnols?|espagnoles?|spanish|hispaniques?|latinos?)\b/],
+  ['en', / (anglais|anglaises?|english|americains?|americaines?|britanniques?)\b/],
+  ['fr', / (francais|francaises?|french|vf|version francaise)\b/],
+];
+
+export function languageIn(text: string): ContentLanguage | null {
+  return LANGUAGE_WORDS.find(([, re]) => re.test(text))?.[0] ?? null;
+}
 
 function genresIn(text: string): AiGenre[] {
   return GENRE_WORDS.filter(([, re]) => re.test(text)).map(([g]) => g);
@@ -205,6 +222,9 @@ export function parseNaturalQuery(input: string, now = new Date().getFullYear())
     if (duration) filters.maxDurationMinutes = duration;
     else if (/ (courts?|courtes?|pas trop longs?|pas trop longues?|rapides?|vite fait)\b/.test(positive)) filters.maxDurationMinutes = 100;
   }
+
+  // 5 bis. Langue (« des films en arabe », « une série turque »).
+  filters.language = languageIn(positive);
 
   // 6. Acteur / réalisateur, titres.
   filters.actorName = type === 'live' ? null : parseActor(input);

@@ -253,12 +253,11 @@ export async function getTmdbCombinedCredits(id: number | string) {
   return { cast: data.cast ?? [], crew: data.crew ?? [] };
 }
 
-/** Talk-shows (10767), journaux / infos (10763), télé-réalité (10764). */
-const NON_FICTION_TV_GENRES = new Set([10767, 10763, 10764]);
-/** Documentaire : une série sans personnage y est une apparition, pas un rôle. */
-const DOCUMENTARY_GENRE = 99;
-/** Apparitions en tant que soi-même (« Self », « Himself - Guest », « (archive footage) »…). */
-const SELF_CHARACTER = /\b(self|himself|herself|themselves|myself|guest|archive footage|lui[- ]m[eê]me|elle[- ]m[eê]me)\b/i;
+/** Genres non fictionnels : documentaire (99), infos (10763), télé-réalité (10764), talk-show (10767). */
+const NON_FICTION_GENRES = new Set([99, 10763, 10764, 10767]);
+/** Apparitions en tant que soi-même, invité, images d'archive ou rôle non crédité. */
+const SELF_CHARACTER =
+  /\b(self|himself|herself|themselves|myself|guest|archive footage|uncredited|non cr[ée]dit[ée]|lui[- ]m[eê]me|elle[- ]m[eê]me)\b/i;
 
 export interface FilmographyCredit extends TmdbCredit {
   /** Personnages (plusieurs rôles dans une même œuvre fusionnés) ou « Réalisation ». */
@@ -268,15 +267,18 @@ export interface FilmographyCredit extends TmdbCredit {
 /** Clé unique d'une œuvre TMDB. */
 export const filmographyKey = (c: Pick<TmdbCredit, 'media_type' | 'id'>) => `${c.media_type}-${c.id}`;
 
-/** Vrai rôle de fiction (ni talk-show / info / télé-réalité, ni apparition « soi-même »). */
+/**
+ * Vrai rôle de fiction, filtre strict :
+ * - personnage renseigné, sans « self / himself / herself / guest / archive footage / uncredited » ;
+ * - aucun genre non fictionnel (documentaire, infos, télé-réalité, talk-show) ;
+ * - affiche présente (les vidéos sans affiche sont des bonus, making-of, clips…).
+ */
 export function isActingCredit(c: TmdbCredit): boolean {
   if (c.media_type !== 'movie' && c.media_type !== 'tv') return false;
-  const genres = c.genre_ids ?? [];
-  if (genres.some((g) => NON_FICTION_TV_GENRES.has(g))) return false;
+  if (!c.poster_path) return false;
+  if ((c.genre_ids ?? []).some((g) => NON_FICTION_GENRES.has(g))) return false;
   const character = c.character?.trim() ?? '';
-  if (character && SELF_CHARACTER.test(character)) return false;
-  if (!character && c.media_type === 'tv' && (genres.length === 0 || genres.includes(DOCUMENTARY_GENRE))) return false;
-  return true;
+  return character.length > 0 && !SELF_CHARACTER.test(character);
 }
 
 /** Notoriété : nombre de votes (œuvres majeures) puis popularité du moment. */
@@ -285,9 +287,9 @@ export const notorietyScore = (c: Pick<TmdbCredit, 'vote_count' | 'popularity'>)
 
 /**
  * Filmographie d'une personne : crédits `cast` uniquement (plus la réalisation
- * / création pour un réalisateur), émissions non fictives et apparitions
- * « soi-même » exclues, dédoublonnée par `${media_type}-${id}` et triée par
- * notoriété décroissante.
+ * / création pour un réalisateur), filtrés par `isActingCredit`, dédoublonnés
+ * par `${media_type}-${id}` et triés par popularité et nombre de votes
+ * décroissants (`notorietyScore`).
  */
 export function buildFilmography(cast: TmdbCredit[], crew: TmdbCredit[] = []): FilmographyCredit[] {
   const byKey = new Map<string, FilmographyCredit>();
@@ -457,6 +459,7 @@ export interface TmdbListItem {
   vote_average?: number;
   popularity: number;
   genre_ids?: number[];
+  original_language?: string;
 }
 
 /** Genres TMDB (films et séries) en français : identifiants stables de l'API. */
@@ -533,6 +536,8 @@ export interface TmdbDiscoverParams {
   keywordIds?: number[];
   /** Identifiants de genres, combinés en ET. */
   genreIds?: number[];
+  /** Langue originale ISO 639-1 (`ar`, `tr`…). */
+  originalLanguage?: string;
   page?: number;
 }
 
@@ -545,6 +550,7 @@ export async function discoverTmdb(kind: 'movie' | 'tv', params: TmdbDiscoverPar
     page: params.page ?? 1,
     with_keywords: params.keywordIds?.length ? params.keywordIds.join('|') : undefined,
     with_genres: params.genreIds?.length ? params.genreIds.join(',') : undefined,
+    with_original_language: params.originalLanguage,
   });
   return (results ?? []).map((r) => ({ ...r, media_type: kind }));
 }

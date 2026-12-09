@@ -108,6 +108,7 @@ Règles :
 - yearMin / yearMax : années (ex. « récent » = ${new Date().getFullYear() - 3} au minimum ; « années 90 » = 1990–1999 ; « ancien / classique » = yearMax 1999), sinon null.
 - minRating : note minimale sur 10 (« bien noté » = 7, « excellent / chef-d'œuvre » = 7.5), sinon null.
 - maxDurationMinutes : durée maximale (« court » = 100, « moins de 2 h » = 120), sinon null.
+- language : langue audio demandée, code ISO parmi "ar", "fr", "en", "es", "tr", "ko", "ja", "hi" (« en arabe », « film égyptien » = "ar" ; « série turque » = "tr" ; « film français » / « en VF » = "fr" ; « en anglais » / « américain » = "en" ; « coréen » = "ko" ; « japonais » = "ja" ; « indien » / « Bollywood » = "hi" ; « espagnol » = "es"), sinon null.
 - epgKeywords : mots précis à chercher dans le programme en cours des chaînes (ex. "Ligue 1", "rugby", "journal"), sinon [].
 - titleKeywords : mots d'un titre précis cité par l'utilisateur, sinon [].
 - explanation : une phrase courte en français décrivant ce que tu as compris.
@@ -127,6 +128,7 @@ const RESPONSE_SCHEMA = {
     yearMax: { type: 'INTEGER', nullable: true },
     minRating: { type: 'NUMBER', nullable: true },
     maxDurationMinutes: { type: 'INTEGER', nullable: true },
+    language: { type: 'STRING', nullable: true, enum: ['ar', 'fr', 'en', 'es', 'tr', 'ko', 'ja', 'hi'] },
     epgKeywords: { type: 'ARRAY', items: { type: 'STRING' } },
     titleKeywords: { type: 'ARRAY', items: { type: 'STRING' } },
     explanation: { type: 'STRING' },
@@ -154,6 +156,7 @@ const RESPONSE_SCHEMA = {
     'yearMax',
     'minRating',
     'maxDurationMinutes',
+    'language',
     'epgKeywords',
     'titleKeywords',
     'explanation',

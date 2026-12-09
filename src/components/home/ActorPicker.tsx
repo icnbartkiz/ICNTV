@@ -187,7 +187,7 @@ function Avatar({ uri, name }: { uri?: string; name: string }) {
   return (
     <View style={styles.avatar}>
       {uri ? (
-        <Image source={uri} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
+        <Image source={uri} style={StyleSheet.absoluteFill} contentFit="cover" transition={120} recyclingKey={uri} cachePolicy="memory-disk" />
       ) : (
         <Text style={styles.avatarLetter}>{name.charAt(0)}</Text>
       )}

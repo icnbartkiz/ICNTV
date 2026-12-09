@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { Focusable } from '@/components/Focusable';
@@ -16,6 +17,7 @@ import {
   formatMinutes,
   isEmptyFilters,
   type AiContentType,
+  type AiFilters,
 } from '@/services/ai/aiFilters';
 import {
   runAiSearch,
@@ -26,6 +28,7 @@ import {
   type AiStatus,
 } from '@/services/ai/aiSearchStore';
 import { removeTheme } from '@/services/ai/aiThemes';
+import { LANGUAGE_LABELS } from '@/services/catalog/languageDetector';
 import { applyAiFilters, wantsLive, type AiResults } from '@/services/ai/applyAiFilters';
 import { getDetails, type DiscoveryItem } from '@/services/discovery';
 import { sourcesLabel, type DedupedMedia } from '@/services/mediaDedup';
@@ -42,9 +45,28 @@ export const AI_EXAMPLES = [
   'Une chaîne de sport ou d’infos en direct',
   'Un film avec Denzel Washington',
   'Un film historique qui parle de religion',
+  'Des films récents en arabe',
 ];
 
 const MAX_SHOWN_TERMS = 12;
+
+/** « Réinitialiser les filtres » : tous les critères retirés, le type est conservé. */
+const RESET_CRITERIA: Partial<AiFilters> = {
+  includeGenres: [],
+  excludeGenres: [],
+  themes: [],
+  searchTerms: [],
+  tmdbKeywordQueries: [],
+  actorName: null,
+  yearMin: null,
+  yearMax: null,
+  minRating: null,
+  maxDurationMinutes: null,
+  language: null,
+  epgKeywords: [],
+  titleKeywords: [],
+  explanation: '',
+};
 
 const SECTION_LIMIT = 20;
 const TYPE_CYCLE: AiContentType[] = ['all', 'movie', 'series', 'live'];
@@ -212,6 +234,16 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
               },
             ]
           : []),
+        ...(filters.language
+          ? [
+              {
+                key: 'language',
+                label: `🗣 ${LANGUAGE_LABELS[filters.language]}`,
+                removable: true,
+                onPress: () => update({ language: null }),
+              },
+            ]
+          : []),
         ...filters.epgKeywords.map((k) => ({
           key: `epg:${k}`,
           label: `📡 ${k}`,
@@ -331,10 +363,20 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
                     <Text style={styles.emptyText}>
                       {isEmptyFilters(filters)
                         ? 'Aucun critère : reformulez votre demande.'
-                        : `Aucun titre correspondant trouvé dans vos playlists pour : ${criteriaSummary(filters)}`}
+                        : `Aucun titre ne correspond à tous ces filtres : ${criteriaSummary(filters)}`}
                     </Text>
                     {!isEmptyFilters(filters) ? (
-                      <Text style={styles.muted}>Retirez une puce ci-dessus pour élargir la recherche.</Text>
+                      <>
+                        <Text style={styles.muted}>Retirez une puce ci-dessus, ou repartez de zéro :</Text>
+                        <Focusable
+                          onPress={() => update(RESET_CRITERIA)}
+                          focusScale={1.05}
+                          accessibilityLabel="Réinitialiser les filtres"
+                          style={[styles.chip, styles.chipType]}
+                        >
+                          <Text style={styles.chipText}>↺ Réinitialiser les filtres</Text>
+                        </Focusable>
+                      </>
                     ) : null}
                   </View>
                 ) : null}
@@ -455,7 +497,14 @@ function MediaResult({ item, onPlay }: { item: DedupedMedia; onPlay: () => void 
   return (
     <View style={styles.media}>
       {item.poster ? (
-        <Image source={{ uri: item.poster }} style={styles.poster} resizeMode="cover" />
+        <Image
+          source={item.poster}
+          style={styles.poster}
+          contentFit="cover"
+          recyclingKey={item.key}
+          cachePolicy="memory-disk"
+          transition={120}
+        />
       ) : (
         <View style={[styles.poster, styles.posterEmpty]}>
           <Text style={styles.posterLetter}>{item.title.charAt(0).toUpperCase()}</Text>

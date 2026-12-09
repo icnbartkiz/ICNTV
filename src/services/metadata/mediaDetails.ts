@@ -52,6 +52,8 @@ export interface MediaDetails {
   directors: PersonRef[];
   trailerYoutubeId?: string;
   tmdbId?: number;
+  /** Langue originale TMDB (`ar`, `fr`, `en`…). */
+  originalLanguage?: string;
   /** Conteneur du film (mp4, mkv…) pour construire l'URL de lecture. */
   extension?: string;
   /** Enrichi par TMDB ? (sinon : métadonnées de la playlist uniquement) */
@@ -143,6 +145,7 @@ function mergeTmdb(base: MediaDetails, tmdb: TmdbMovie | TmdbTv): MediaDetails {
     directors: directors.length > 0 ? directors : base.directors,
     trailerYoutubeId: pickTrailer(tmdb.videos?.results) ?? base.trailerYoutubeId,
     tmdbId: tmdb.id,
+    originalLanguage: tmdb.original_language || base.originalLanguage,
     enriched: true,
   };
 }

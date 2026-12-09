@@ -4,6 +4,7 @@ import { Image } from 'expo-image';
 import { Focusable } from '@/components/Focusable';
 import { knownForLabel, tmdbImage, type TmdbPersonHit } from '@/services/metadata/tmdb';
 import { colors } from '@/theme';
+import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 
 interface PeopleRowProps {
   title: string;
@@ -20,6 +21,7 @@ export function PeopleRow({ title, people, isTV, onPress }: PeopleRowProps) {
       <Text style={[styles.title, isTV && styles.titleTV]}>{title}</Text>
       <FlatList
         horizontal
+        {...LIST_PERFORMANCE}
         data={people}
         keyExtractor={(p) => String(p.id)}
         showsHorizontalScrollIndicator={false}
@@ -36,7 +38,7 @@ export function PeopleRow({ title, people, isTV, onPress }: PeopleRowProps) {
             >
               <View style={[styles.photo, { width: size, height: size, borderRadius: size / 2 }]}>
                 {photo ? (
-                  <Image source={photo} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
+                  <Image source={photo} style={StyleSheet.absoluteFill} contentFit="cover" transition={120} recyclingKey={photo} cachePolicy="memory-disk" />
                 ) : (
                   <Text style={styles.letter}>{p.name.charAt(0)}</Text>
                 )}

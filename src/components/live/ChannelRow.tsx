@@ -1,5 +1,6 @@
 import { memo } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { Image } from 'expo-image';
 
 import { Focusable } from '@/components/Focusable';
 import { EpgNowLine } from '@/components/epg/EpgViews';
@@ -24,6 +25,25 @@ interface ChannelRowProps {
   badge?: string;
   /** Sous-titre affiché après le nom (catégorie d'un résultat de recherche). */
   subtitle?: string;
+}
+
+/** `React.memo` strict : identité de la chaîne et état affiché (les callbacks reçoivent la chaîne en argument). */
+function areChannelRowPropsEqual(prev: ChannelRowProps, next: ChannelRowProps): boolean {
+  return (
+    prev.playlist.id === next.playlist.id &&
+    prev.item.id === next.item.id &&
+    prev.item.name === next.item.name &&
+    prev.item.logo === next.item.logo &&
+    prev.number === next.number &&
+    prev.favorite === next.favorite &&
+    prev.active === next.active &&
+    prev.hasTVPreferredFocus === next.hasTVPreferredFocus &&
+    prev.badge === next.badge &&
+    prev.subtitle === next.subtitle &&
+    prev.onPress === next.onPress &&
+    prev.onLongPress === next.onLongPress &&
+    prev.onFocus === next.onFocus
+  );
 }
 
 /** Ligne de chaîne : logo, numéro, nom, programme en cours avec progression. */
@@ -55,7 +75,14 @@ export const ChannelRow = memo(function ChannelRow({
     >
       {number !== undefined ? <Text style={styles.number}>{number}</Text> : null}
       {item.logo ? (
-        <Image source={{ uri: item.logo }} style={styles.logo} resizeMode="contain" />
+        <Image
+          source={item.logo}
+          style={styles.logo}
+          contentFit="contain"
+          recyclingKey={item.id}
+          cachePolicy="memory-disk"
+          transition={120}
+        />
       ) : (
         <View style={[styles.logo, styles.logoPlaceholder]}>
           <Text style={styles.logoLetter}>{name.charAt(0).toUpperCase()}</Text>
@@ -77,7 +104,7 @@ export const ChannelRow = memo(function ChannelRow({
       </View>
     </Focusable>
   );
-});
+}, areChannelRowPropsEqual);
 
 const styles = StyleSheet.create({
   row: {

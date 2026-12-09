@@ -5,15 +5,27 @@
  *
  * Pertinence stricte : chaque titre reçoit un score calculé sur son titre, sa
  * catégorie IPTV, ses genres et son synopsis (s'il est connu), croisé avec
- * TMDB (`/search/keyword` + `/discover`). Dès qu'un thème, un genre ou un
- * acteur est demandé, un titre qui n'y correspond pas n'est JAMAIS renvoyé :
+ * TMDB (`/search/keyword` + `/discover`).
+ *
+ * Intersection stricte (ET) : type, CHAQUE genre demandé, période, note
+ * minimale, langue, acteur et thèmes doivent tous être satisfaits. Un titre qui
+ * manque un seul critère n'est JAMAIS renvoyé, même si la liste est courte :
  * aucun remplissage avec le reste du catalogue.
  */
 import { AI_GENRE_PATTERNS, AI_GENRE_TMDB_IDS, genresFromTmdbIds, LIVE_GENRES, type AiFilters, type AiGenre } from './aiFilters';
 import { normalizeTerm, themeGenre, themeTerms } from './aiThemes';
-import { findPersonInCatalog, getCachedDetails, matchTmdbInCatalog, type DiscoveryCatalog, type DiscoveryItem } from '../discovery';
+import { languageSignals } from '../catalog/languageDetector';
+import {
+  findPersonInCatalog,
+  getCachedDetails,
+  itemMatchesLanguage,
+  matchTmdbInCatalog,
+  type DiscoveryCatalog,
+  type DiscoveryItem,
+} from '../discovery';
 import { containsAll, currentProgramme, queryTokens, searchText, cleanChannelName, type LiveMatch, type LiveSchedules } from '../liveSearch';
 import {
+  buildFilmography,
   discoverTmdb,
   getTmdbCombinedCredits,
   hasTmdbKey,
@@ -69,7 +81,8 @@ export async function resolveActorKeys(catalog: DiscoveryCatalog, name: string):
     if (person) {
       resolvedName = person.name;
       const { cast, crew } = await getTmdbCombinedCredits(person.id).catch(() => ({ cast: [], crew: [] }));
-      credits = [...cast, ...crew];
+      // Mêmes règles strictes que la fiche acteur : vrais rôles de fiction (plus la réalisation).
+      credits = buildFilmography(cast, person.known_for_department === 'Directing' ? crew : []);
     }
   }
   const { available } = findPersonInCatalog(catalog, credits, resolvedName);
@@ -84,6 +97,8 @@ interface TmdbEvidence {
   genres: Set<AiGenre>;
   /** Trouvé via les mots-clés thématiques (religion, faith…). */
   keyword: boolean;
+  /** Langue originale TMDB (`original_language`). */
+  originalLanguage?: string;
 }
 
 type TmdbKind = 'movie' | 'tv';
@@ -102,7 +117,7 @@ async function crossWithTmdb(catalog: DiscoveryCatalog, f: AiFilters): Promise<T
   const evidence = new Map<string, TmdbEvidence>();
   if (f.contentType === 'live') return { evidence, status: 'skipped' };
   const wantsKeywords = f.tmdbKeywordQueries.length > 0;
-  if (!wantsKeywords && f.includeGenres.length === 0) return { evidence, status: 'skipped' };
+  if (!wantsKeywords && f.includeGenres.length === 0 && !f.language) return { evidence, status: 'skipped' };
   if (!(await hasTmdbKey())) return { evidence, status: 'no-key' };
   let failures = 0;
 
@@ -154,6 +169,10 @@ async function crossWithTmdb(catalog: DiscoveryCatalog, f: AiFilters): Promise<T
       run(kind, { genreIds, page: 1 }, false);
       run(kind, { genreIds, page: 2 }, false);
     }
+    // Langue : œuvres dont la langue originale est demandée (titres sans tag de langue IPTV).
+    if (f.language) {
+      for (const page of [1, 2, 3]) run(kind, { originalLanguage: f.language, genreIds, page }, false);
+    }
   }
 
   const results = await Promise.all(jobs);
@@ -165,8 +184,9 @@ async function crossWithTmdb(catalog: DiscoveryCatalog, f: AiFilters): Promise<T
       if (prev) {
         genres.forEach((g) => prev.genres.add(g));
         prev.keyword ||= keyword;
+        prev.originalLanguage ??= t.original_language;
       } else {
-        evidence.set(key, { genres, keyword });
+        evidence.set(key, { genres, keyword, originalLanguage: t.original_language });
       }
     }
   }
@@ -236,6 +256,8 @@ function filterMedia(
     if (f.maxDurationMinutes && item.durationMin && item.durationMin > f.maxDurationMinutes) continue;
     const title = searchText(item.title);
     if (titleTokens.length && !containsAll(title, titleTokens)) continue;
+    // Langue : tags IPTV, sinon langue originale TMDB (fiche en cache ou `/discover`).
+    if (f.language && !itemMatchesLanguage(item, f.language, tmdb.get(item.key)?.originalLanguage)) continue;
 
     // 2. Textes du titre : genres + catégorie IPTV, synopsis (fiche en cache si besoin).
     const cached = getCachedDetails(item.key);
@@ -251,10 +273,10 @@ function filterMedia(
 
     let score = 0;
 
-    // 4. Genres demandés : au moins un, sinon le titre est écarté.
+    // 4. Genres demandés : TOUS (intersection ET), sinon le titre est écarté.
     if (f.includeGenres.length) {
       const hits = f.includeGenres.filter((g) => matchesGenre(genreText, g) || evidence?.genres.has(g)).length;
-      if (hits === 0) continue;
+      if (hits < f.includeGenres.length) continue;
       score += hits * 10;
     }
 
@@ -298,6 +320,7 @@ function filterLive(channels: ChannelHit[], schedules: LiveSchedules | null, f: 
   const genres = f.includeGenres;
   const themeTerms = [...new Set(themeRequirements(f).flatMap((t) => t.terms))];
   const hasCriteria = genres.length > 0 || epgTokens.length > 0 || titleTokens.length > 0 || themeTerms.length > 0;
+  // Langue seule : toutes les chaînes de cette langue conviennent.
   const now = Date.now();
   const out: LiveMatch[] = [];
   for (const c of channels) {
@@ -308,6 +331,8 @@ function filterLive(channels: ChannelHit[], schedules: LiveSchedules | null, f: 
     const channelText = `${name}${category}`;
     if (f.excludeGenres.some((g) => matchesGenre(channelText, g) || (programmeText && matchesGenre(programmeText, g)))) continue;
     if (titleTokens.length && !containsAll(name, titleTokens)) continue;
+    // Langue d'une chaîne : tags de son nom et de sa catégorie (« AR | MBC 1 », « TURK »…).
+    if (f.language && !languageSignals(c.item.name, c.categoryName).tags.has(f.language)) continue;
 
     let score = 0;
     const via: LiveMatch['via'] = [];

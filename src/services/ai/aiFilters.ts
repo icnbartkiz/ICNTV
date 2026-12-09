@@ -1,3 +1,5 @@
+import { isContentLanguage, LANGUAGE_LABELS, LANGUAGE_NAMES, type ContentLanguage } from '../catalog/languageDetector';
+
 /**
  * Filtres de recherche produits par l'IA (Gemini) ou par le parseur local, puis
  * appliqués au catalogue autorisé du profil. Vocabulaire de genres fermé, pour
@@ -136,6 +138,8 @@ export interface AiFilters {
   /** Note minimale sur 10. */
   minRating: number | null;
   maxDurationMinutes: number | null;
+  /** Langue audio demandée (`ar`, `fr`…), `null` : toutes. */
+  language: ContentLanguage | null;
   /** Mots recherchés dans le programme en cours des chaînes. */
   epgKeywords: string[];
   /** Mots recherchés dans les titres / noms de chaînes. */
@@ -159,6 +163,7 @@ export const EMPTY_AI_FILTERS: AiFilters = {
   yearMax: null,
   minRating: null,
   maxDurationMinutes: null,
+  language: null,
   epgKeywords: [],
   titleKeywords: [],
   themes: [],
@@ -254,6 +259,9 @@ export function sanitizeAiFilters(raw: unknown): AiFilters {
     yearMax: yearMax && Math.round(yearMax),
     minRating: toNumber(o.minRating, 1, 10),
     maxDurationMinutes: toNumber(o.maxDurationMinutes, 10, 600),
+    language: typeof o.language === 'string' && isContentLanguage(o.language.trim().toLowerCase())
+      ? (o.language.trim().toLowerCase() as ContentLanguage)
+      : null,
     epgKeywords: toStrings(o.epgKeywords),
     titleKeywords: toStrings(o.titleKeywords),
     themes: toStrings(o.themes, 4).map(capitalize),
@@ -274,6 +282,7 @@ export function isEmptyFilters(f: AiFilters): boolean {
     !f.yearMax &&
     !f.minRating &&
     !f.maxDurationMinutes &&
+    !f.language &&
     f.epgKeywords.length === 0 &&
     f.titleKeywords.length === 0 &&
     f.themes.length === 0 &&
@@ -313,6 +322,7 @@ export function criteriaSummary(f: AiFilters): string {
   else if (f.yearMax) parts.push(`jusqu'à ${f.yearMax}`);
   if (f.minRating) parts.push(`note ≥ ${f.minRating}/10`);
   if (f.maxDurationMinutes) parts.push(`< ${formatMinutes(f.maxDurationMinutes)}`);
+  if (f.language) parts.push(LANGUAGE_LABELS[f.language]);
   parts.push(...f.excludeGenres.map((g) => `sans ${AI_GENRE_LABELS[g].toLowerCase()}`));
   parts.push(...f.titleKeywords.map((k) => `« ${k} »`));
   return parts.join(' · ') || 'vos critères';
@@ -337,6 +347,7 @@ export function describeFilters(f: AiFilters): string {
   else if (f.yearMax) parts.push(`jusqu'à ${f.yearMax}`);
   if (f.minRating) parts.push(`note ≥ ${f.minRating}/10`);
   if (f.maxDurationMinutes) parts.push(`moins de ${formatMinutes(f.maxDurationMinutes)}`);
+  if (f.language) parts.push(`en ${LANGUAGE_NAMES[f.language]}`);
   if (f.epgKeywords.length) parts.push(`programme : ${f.epgKeywords.join(', ')}`);
   if (f.titleKeywords.length) parts.push(`titre : ${f.titleKeywords.join(', ')}`);
   return parts.join(' · ');

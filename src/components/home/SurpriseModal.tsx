@@ -6,6 +6,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Button } from '@/components/Button';
 import { Focusable } from '@/components/Focusable';
 import { ActorPicker } from '@/components/home/ActorPicker';
+import { TextField } from '@/components/TextField';
 import { TrailerModal } from '@/components/media/TrailerModal';
 import { useTrailer } from '@/hooks/useTrailer';
 import { useDeviceType } from '@/hooks/useDeviceType';
@@ -24,6 +25,9 @@ import {
   type Suggestion,
   type SurpriseFilters,
 } from '@/services/discovery';
+import type { AiFilters, AiGenre } from '@/services/ai/aiFilters';
+import { parseNaturalQuery } from '@/services/ai/localNlpParser';
+import { CONTENT_LANGUAGES, LANGUAGE_LABELS, LANGUAGE_NAMES, type ContentLanguage } from '@/services/catalog/languageDetector';
 import type { ProgressMap } from '@/storage/progressRepository';
 import { colors } from '@/theme';
 import { formatDuration } from '@/utils/mediaTitle';
@@ -72,7 +76,61 @@ const DEFAULT_FILTERS: SurpriseFilters = {
   excluded: [],
   person: null,
   duration: 'any',
+  language: null,
 };
+
+type LanguageChoice = ContentLanguage | 'any';
+const LANGUAGE_CHOICES: { value: LanguageChoice; label: string }[] = [
+  { value: 'any', label: 'Toutes' },
+  ...CONTENT_LANGUAGES.map((l) => ({ value: l, label: LANGUAGE_LABELS[l] })),
+];
+
+/** Genres compris dans une phrase -> ambiances de « Surprends-moi ». */
+const GENRE_TO_MOOD: Partial<Record<AiGenre, Mood>> = {
+  action: 'action',
+  adventure: 'action',
+  thriller: 'action',
+  crime: 'action',
+  war: 'action',
+  western: 'action',
+  mystery: 'action',
+  comedy: 'comedy',
+  scifi: 'scifi',
+  fantasy: 'scifi',
+  horror: 'scifi',
+  drama: 'drama',
+  romance: 'drama',
+  history: 'drama',
+  family: 'family',
+  kids: 'family',
+  animation: 'family',
+  documentary: 'documentary',
+};
+
+function periodOf(f: AiFilters): Period {
+  if (f.yearMax && f.yearMax <= 1999) return 'classic';
+  if (f.yearMin && f.yearMin >= 2024) return 'new';
+  if (f.yearMin && f.yearMin >= 2020) return 'recent';
+  if (f.yearMin === 2010 && f.yearMax === 2019) return '2010s';
+  if (f.yearMin === 2000 && f.yearMax === 2009) return '2000s';
+  return 'any';
+}
+
+/** « Surprends-moi avec un film en arabe » -> filtres (analyse locale, instantanée). */
+function filtersFromPrompt(prompt: string, current: SurpriseFilters): SurpriseFilters {
+  const f = parseNaturalQuery(prompt);
+  const moods = [...new Set(f.includeGenres.map((g) => GENRE_TO_MOOD[g]).filter((m): m is Mood => !!m))];
+  const excluded = f.excludeGenres.filter((g): g is ExcludedGenre => g === 'horror' || g === 'thriller');
+  return {
+    ...current,
+    format: f.contentType === 'movie' ? 'vod' : f.contentType === 'series' ? 'series' : current.format,
+    language: f.language ?? current.language,
+    moods: moods.length ? moods : current.moods,
+    moodMatch: 'all',
+    period: periodOf(f) === 'any' ? current.period : periodOf(f),
+    excluded: excluded.length ? excluded : current.excluded,
+  };
+}
 const SHUFFLE_TICK_MS = 85;
 /** Durée minimale du « tirage au sort », même si la réponse est instantanée. */
 const MIN_DRAW_MS = 900;
@@ -90,6 +148,7 @@ export function SurpriseModal({
   const { isTV } = useDeviceType();
   const [step, setStep] = useState<Step>('filters');
   const [filters, setFilters] = useState<SurpriseFilters>(DEFAULT_FILTERS);
+  const [prompt, setPrompt] = useState('');
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [shuffle, setShuffle] = useState<DiscoveryItem | null>(null);
   const [trailer, setTrailer] = useState<string | null>(null);
@@ -166,10 +225,20 @@ export function SurpriseModal({
     `${FORMAT_SUMMARY[filters.format]} · ${moodSummary}${filters.moods.length > 1 && filters.moodMatch === 'any' ? ' (l’un ou l’autre)' : ''}`,
     filters.period !== 'any' ? PERIOD_LABELS[filters.period] : null,
     filters.person ? `Avec ${filters.person.name}` : null,
+    filters.language ? `En ${LANGUAGE_NAMES[filters.language]}` : null,
     ...filters.excluded.map((g) => EXCLUDE_SHORT[g]),
   ].filter(Boolean);
   const strictCombo = filters.moods.length > 1 && filters.moodMatch === 'all';
-  const narrowed = filters.moods.length > 0 || filters.period !== 'any' || filters.excluded.length > 0 || !!filters.person;
+  const narrowed =
+    filters.moods.length > 0 || filters.period !== 'any' || filters.excluded.length > 0 || !!filters.person || !!filters.language;
+
+  /** Phrase libre : filtres déduits, puis tirage immédiat. */
+  const submitPrompt = () => {
+    if (!prompt.trim()) return;
+    const next = filtersFromPrompt(prompt, filters);
+    setFilters(next);
+    void draw(next);
+  };
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={close} supportedOrientations={['portrait', 'landscape']}>
@@ -178,6 +247,16 @@ export function SurpriseModal({
           {step === 'filters' ? (
             <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
               <Text style={[styles.heading, isTV && styles.headingTV]}>🍿 Qu’est-ce qu’on regarde ce soir ?</Text>
+              <TextField
+                label="✨ Dites-le avec vos mots (facultatif)"
+                value={prompt}
+                onChangeText={setPrompt}
+                onSubmitEditing={submitPrompt}
+                returnKeyType="go"
+                autoCapitalize="sentences"
+                placeholder="Surprends-moi avec un film en arabe"
+                accessibilityLabel="Décrivez ce que vous voulez voir, par exemple : surprends-moi avec un film en arabe"
+              />
               <FilterGroup
                 title="1. Format"
                 options={FORMAT_OPTIONS}
@@ -232,7 +311,13 @@ export function SurpriseModal({
                 />
               </View>
               <FilterGroup
-                title="5. Durée max"
+                title="5. Langue"
+                options={LANGUAGE_CHOICES}
+                value={filters.language ?? 'any'}
+                onChange={(choice) => setFilters((f) => ({ ...f, language: choice === 'any' ? null : choice }))}
+              />
+              <FilterGroup
+                title="6. Durée max"
                 options={DURATION_OPTIONS}
                 value={filters.duration}
                 onChange={(duration) => setFilters((f) => ({ ...f, duration }))}
@@ -268,6 +353,13 @@ export function SurpriseModal({
                         label="Toutes périodes"
                         variant="secondary"
                         onPress={() => setFilters((f) => ({ ...f, period: 'any' }))}
+                      />
+                    ) : null}
+                    {filters.language ? (
+                      <Button
+                        label="Toutes langues"
+                        variant="secondary"
+                        onPress={() => setFilters((f) => ({ ...f, language: null }))}
                       />
                     ) : null}
                     {filters.person ? (

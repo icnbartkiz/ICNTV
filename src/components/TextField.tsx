@@ -1,14 +1,16 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   StyleSheet,
   Text,
   TextInput,
   View,
+  type TextInputInstance,
   type StyleProp,
   type TextInputProps,
   type ViewStyle,
 } from 'react-native';
 
+import { useKeyboardScroll } from '@/components/ui/KeyboardSafeContainer';
 import { colors } from '@/theme';
 
 export interface TextFieldProps extends TextInputProps {
@@ -21,15 +23,20 @@ export interface TextFieldProps extends TextInputProps {
 /** Champ texte avec libellé et bordure de focus (D-Pad ou tactile). */
 export function TextField({ label, error, style, containerStyle, onFocus, onBlur, ...props }: TextFieldProps) {
   const [focused, setFocused] = useState(false);
+  const inputRef = useRef<TextInputInstance>(null);
+  // Dans un KeyboardSafeContainer : le champ est ramené au-dessus du clavier au focus.
+  const scrollToField = useKeyboardScroll();
   return (
     <View style={[styles.wrapper, containerStyle]}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
       <TextInput
+        ref={inputRef}
         placeholderTextColor={colors.textMuted}
         autoCorrect={false}
         {...props}
         onFocus={(e) => {
           setFocused(true);
+          scrollToField?.(inputRef.current);
           onFocus?.(e);
         }}
         onBlur={(e) => {

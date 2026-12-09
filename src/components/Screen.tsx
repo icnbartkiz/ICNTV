@@ -1,13 +1,17 @@
 import type { ReactNode } from 'react';
-import { ScrollView, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaView, type Edge } from 'react-native-safe-area-context';
 
+import { KeyboardSafeContainer } from '@/components/ui/KeyboardSafeContainer';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { colors } from '@/theme';
 
 interface ScreenProps {
   children: ReactNode;
-  /** Contenu défilant (formulaires). Désactiver pour les écrans à FlatList. */
+  /**
+   * Contenu défilant (formulaires) : sur mobile, remonte au-dessus du clavier et
+   * fait défiler jusqu'au champ actif. Désactiver pour les écrans à FlatList.
+   */
   scroll?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
   /** Bords protégés : sans 'bottom' dans les onglets (la barre gère l'encoche). */
@@ -26,12 +30,9 @@ export function Screen({ children, scroll = false, contentStyle, edges = DEFAULT
   return (
     <SafeAreaView style={styles.root} edges={edges}>
       {scroll ? (
-        <ScrollView
-          contentContainerStyle={[padding, styles.scrollContent, contentStyle]}
-          keyboardShouldPersistTaps="handled"
-        >
+        <KeyboardSafeContainer contentContainerStyle={[padding, styles.scrollContent, contentStyle]}>
           {children}
-        </ScrollView>
+        </KeyboardSafeContainer>
       ) : (
         <View style={[styles.root, padding, contentStyle]}>{children}</View>
       )}

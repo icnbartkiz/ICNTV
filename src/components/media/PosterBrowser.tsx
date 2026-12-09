@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
   ScrollView,
@@ -13,9 +13,11 @@ import { useFocusEffect } from 'expo-router';
 import { useCategoryLockMenu } from '@/components/CategoryLockMenu';
 import { Focusable } from '@/components/Focusable';
 import { FocusableCard, POSTER_TITLE_HEIGHT } from '@/components/FocusableCard';
+import { LockedCategoryView } from '@/components/LockedCategoryView';
 import { EmptyView, ErrorView, LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
 import { useActiveProfile } from '@/context/ProfileContext';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { useParentalControl } from '@/hooks/useParentalControl';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
@@ -25,6 +27,7 @@ import { resolveRating } from '@/services/ratings';
 import { listFavorites } from '@/storage/libraryRepository';
 import { getProgressMap, progressKey, progressRatio, type ProgressMap } from '@/storage/progressRepository';
 import { colors } from '@/theme';
+import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 import type { CatalogItem, Category, Playlist } from '@/types/models';
 import { cleanMediaTitle, normalizeForMatch } from '@/utils/mediaTitle';
 import { openMediaDetail } from '@/utils/navigation';
@@ -107,7 +110,7 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
   const [items, setItems] = useState<CatalogItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const deferredSearch = useDeferredValue(search);
+  const deferredSearch = useDebouncedValue(search, 250);
   const [gridWidth, setGridWidth] = useState(0);
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
   const [progress, setProgress] = useState<ProgressMap>({});
@@ -203,11 +206,16 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
   }, [playlist, kind, parental, categories, loadItems]);
 
   const openCategory = async (category: Category) => {
-    if (category.id !== ALL_ID && !(await parental.requestAccess(category))) return;
+    // « Tout » : la catégorie temporairement déverrouillée se reverrouille (son contenu en est exclu).
+    if (category.id === ALL_ID) parental.relock();
+    else if (!(await parental.requestAccess(category))) return;
     void loadItems(category, categories ?? []);
   };
 
-  // Recherche instantanée : clés normalisées calculées une fois par liste.
+  /** Catégorie affichée reverrouillée (écran quitté puis retrouvé) : contenu masqué. */
+  const selectedLocked = !!selected && selected.id !== ALL_ID && !parental.isAccessible(selected);
+
+  // Recherche : clés normalisées calculées une fois par liste, filtrage après 250 ms sans frappe.
   const searchKeys = useMemo(() => (items ?? []).map((i) => normalizeForMatch(i.name)), [items]);
   const infos = useMemo(() => {
     const map = new Map<string, ItemInfo>();
@@ -273,7 +281,9 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
   const categoryRows = categories ? [allCategory, ...categories] : [];
 
   const grid =
-    error ? (
+    selectedLocked && selected ? (
+      <LockedCategoryView name={selected.name} onUnlock={() => void openCategory(selected)} />
+    ) : error ? (
       <ErrorView message={error} onRetry={() => selected && void loadItems(selected, categories ?? [])} />
     ) : items === null ? (
       <LoadingView label="Chargement du catalogue…" />
@@ -289,10 +299,8 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
         contentContainerStyle={styles.gridContent}
         // Avec numColumns, l'index est celui de la ligne.
         getItemLayout={(_, row) => ({ length: itemHeight + GAP, offset: (itemHeight + GAP) * row, index: row })}
-        initialNumToRender={columns * 3}
-        maxToRenderPerBatch={columns * 2}
-        windowSize={5}
-        removeClippedSubviews
+        // Avec numColumns, ces réglages comptent des lignes de la grille.
+        {...LIST_PERFORMANCE}
         renderItem={({ item }) => {
           const p = progress[progressKey(playlist.id, 'vod', item.id)];
           return (

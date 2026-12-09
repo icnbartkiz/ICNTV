@@ -12,6 +12,7 @@ import { useActiveProfile } from '@/context/ProfileContext';
 import { useSchedule } from '@/hooks/useEpg';
 import { useNow } from '@/hooks/useNow';
 import { useParentalControl } from '@/hooks/useParentalControl';
+import { LockedCategoryView } from '@/components/LockedCategoryView';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
 import { useStreamPlayer } from '@/hooks/useStreamPlayer';
 import { getCategories, getCategoryItems, resolveLibraryItems } from '@/services/catalog';
@@ -21,6 +22,7 @@ import { applyLiveFormat, canUseExternalPlayer, openInExternalPlayer } from '@/s
 import { useDeviceSettings } from '@/storage/deviceSettings';
 import { addToHistory, listFavorites, toggleFavorite } from '@/storage/libraryRepository';
 import { colors } from '@/theme';
+import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 import type { CatalogItem, Category, LibraryItem, Playlist } from '@/types/models';
 
 const FAVORITES_ID = '__favorites__';
@@ -37,8 +39,6 @@ const CATEGORY_ROW_HEIGHT = 56;
 export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
   const profile = useActiveProfile();
   const { askPin, pinPrompt } = usePinPrompt();
-  const parental = useParentalControl(playlist.id, askPin);
-  const lockMenu = useCategoryLockMenu(parental);
   const settings = useDeviceSettings();
   const now = useNow();
 
@@ -51,6 +51,14 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
   const [search, setSearch] = useState('');
   const [preview, setPreview] = useState<CatalogItem | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  // Catégorie reverrouillée (autre catégorie, écran quitté) : l'aperçu s'arrête.
+  const parental = useParentalControl(playlist.id, askPin, {
+    onRelock: () => {
+      setPreview(null);
+      setFullscreen(false);
+    },
+  });
+  const lockMenu = useCategoryLockMenu(parental);
 
   const urlOf = (item: CatalogItem | null) =>
     item?.streamUrl ? applyLiveFormat(item.streamUrl, settings.liveFormat) : undefined;
@@ -76,7 +84,8 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
   const favoriteIds = useMemo(() => new Set(liveFavorites.map((f) => f.itemId)), [liveFavorites]);
 
   const openCategory = async (category: Category) => {
-    if (category.id !== FAVORITES_ID && !(await parental.requestAccess(category))) return;
+    if (category.id === FAVORITES_ID) parental.relock();
+    else if (!(await parental.requestAccess(category))) return;
     setSelected(category);
     setSearch('');
     setChannels(null);
@@ -91,6 +100,9 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
       setChannelsError(e instanceof Error ? e.message : 'Chargement impossible');
     }
   };
+
+  /** Catégorie affichée reverrouillée : liste des chaînes masquée jusqu'au code. */
+  const selectedLocked = !!selected && selected.id !== FAVORITES_ID && !parental.isAccessible(selected);
 
   const visibleChannels = useMemo(() => {
     if (!channels) return [];
@@ -170,6 +182,7 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
             data={categoryRows}
             keyExtractor={(c) => c.id}
             getItemLayout={(_, i) => ({ length: CATEGORY_ROW_HEIGHT + 6, offset: (CATEGORY_ROW_HEIGHT + 6) * i, index: i })}
+            {...LIST_PERFORMANCE}
             renderItem={({ item, index }) => {
               const { locked } = item.id === FAVORITES_ID ? { locked: false } : parental.lockState(item);
               const isSelected = selected?.id === item.id;
@@ -213,10 +226,12 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
             </Focusable>
           ) : null}
         </View>
-        {selected ? (
+        {selected && !selectedLocked ? (
           <TextField label="" value={search} onChangeText={setSearch} placeholder="🔍 Rechercher une chaîne" />
         ) : null}
-        {channelsError ? (
+        {selectedLocked && selected ? (
+          <LockedCategoryView name={selected.name} onUnlock={() => void openCategory(selected)} />
+        ) : channelsError ? (
           <ErrorView message={channelsError} onRetry={() => selected && void openCategory(selected)} />
         ) : selected && channels === null ? (
           <LoadingView label="Chargement des chaînes…" />
@@ -227,8 +242,7 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
             data={visibleChannels}
             keyExtractor={(c) => c.id}
             getItemLayout={(_, i) => ({ length: CHANNEL_ROW_HEIGHT + 6, offset: (CHANNEL_ROW_HEIGHT + 6) * i, index: i })}
-            initialNumToRender={10}
-            windowSize={5}
+            {...LIST_PERFORMANCE}
             ItemSeparatorComponent={Separator}
             renderItem={({ item, index }) => (
               <ChannelRow

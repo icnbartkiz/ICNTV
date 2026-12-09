@@ -11,6 +11,7 @@ import { itemKey } from '@/services/discovery';
 import { loadLiveSchedules, prepareChannels, searchLive, type LiveMatch, type LiveSchedules } from '@/services/liveSearch';
 import { getLiveIndex } from '@/services/mediaIndex';
 import { colors } from '@/theme';
+import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 import type { CatalogItem, Category, Playlist } from '@/types/models';
 import { openPlayer } from '@/utils/navigation';
 
@@ -128,8 +129,7 @@ export function LiveQuickSearch({ playlist, query }: { playlist: Playlist; query
               data={results}
               keyExtractor={(m) => m.key}
               getItemLayout={(_, i) => ({ length: CHANNEL_ROW_HEIGHT + 6, offset: (CHANNEL_ROW_HEIGHT + 6) * i, index: i })}
-              initialNumToRender={10}
-              windowSize={5}
+              {...LIST_PERFORMANCE}
               keyboardShouldPersistTaps="handled"
               ItemSeparatorComponent={Separator}
               contentContainerStyle={isTV ? styles.listTV : undefined}

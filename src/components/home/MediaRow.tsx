@@ -3,6 +3,7 @@ import { FlatList, StyleSheet, Text, TVFocusGuideView, View } from 'react-native
 
 import { FocusableCard } from '@/components/FocusableCard';
 import { colors } from '@/theme';
+import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 
 export interface RowCard {
   key: string;
@@ -105,8 +106,7 @@ export const MediaRow = memo(function MediaRow({ title, cards, variant, isTV, on
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={[styles.list, { gap }, isTV && styles.listTV]}
         getItemLayout={(_, index) => ({ length: size.w + gap, offset: padding + (size.w + gap) * index, index })}
-        initialNumToRender={isTV ? 8 : 5}
-        windowSize={5}
+        {...LIST_PERFORMANCE}
         onScrollToIndexFailed={() => undefined}
         renderItem={({ item, index }) => (
           <FocusableCard

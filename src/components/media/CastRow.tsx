@@ -5,6 +5,7 @@ import { Image } from 'expo-image';
 import { Focusable } from '@/components/Focusable';
 import type { PersonRef } from '@/services/metadata/mediaDetails';
 import { colors } from '@/theme';
+import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 
 const PHOTO = 96;
 
@@ -21,6 +22,7 @@ export function CastRow({ people, onPress }: CastRowProps) {
       <Text style={styles.section}>Casting & Équipe</Text>
       <FlatList
         horizontal
+        {...LIST_PERFORMANCE}
         data={people}
         keyExtractor={(p, i) => `${p.tmdbId ?? p.name}-${p.isDirector ? 'd' : 'a'}-${i}`}
         showsHorizontalScrollIndicator={false}
@@ -54,7 +56,7 @@ const PersonCard = memo(function PersonCard({
     >
       <View style={styles.photo}>
         {person.photo ? (
-          <Image source={person.photo} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
+          <Image source={person.photo} style={StyleSheet.absoluteFill} contentFit="cover" transition={120} recyclingKey={person.photo} cachePolicy="memory-disk" />
         ) : (
           // Avatar de secours : initiales
           <Text style={styles.initials}>{initials(person.name)}</Text>

@@ -10,6 +10,7 @@ import { useParentalControl } from '@/hooks/useParentalControl';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
 import { getCategories } from '@/services/catalog';
 import { colors } from '@/theme';
+import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 import type { Category, Playlist } from '@/types/models';
 
 const ROW_HEIGHT = 64;
@@ -80,8 +81,7 @@ export function LiveCategoryList({ playlist, reloadToken = 0 }: { playlist: Play
           data={categories}
           keyExtractor={(c) => `${c.kind}:${c.id}`}
           getItemLayout={(_, index) => ({ length: ROW_HEIGHT + 8, offset: (ROW_HEIGHT + 8) * index, index })}
-          initialNumToRender={15}
-          windowSize={7}
+          {...LIST_PERFORMANCE}
           contentContainerStyle={styles.list}
           renderItem={({ item, index }) => {
             const { locked, autoDetected } = parental.lockState(item);

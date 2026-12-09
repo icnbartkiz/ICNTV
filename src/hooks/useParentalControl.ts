@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
 
 import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
 import { useParentalPin } from './useParentalPin';
@@ -10,6 +11,7 @@ import {
   setCategoryLocked,
   type CategoryLockOverrides,
 } from '@/storage/categoryLockRepository';
+import { consumeTakenFlag, offerHandoff, takeHandoff } from '@/services/parentalHandoff';
 import { parentalPinStore } from '@/storage/secureStore';
 import type { Category } from '@/types/models';
 
@@ -22,10 +24,18 @@ type AskPin = ReturnType<typeof usePinPrompt>['askPin'];
  * - `unlock(c)` : retire la protection (code PIN actuel exigé)
  * - `changePin()` : modifie le code PIN parental (code actuel exigé)
  * - `requestAccess(c)` : à appeler avant d'ouvrir une catégorie ; demande le PIN si besoin.
+ * - `relock()` : à appeler en ouvrant une vue sans contrôle (« Toutes », « Favoris »).
+ *
+ * Déverrouillage TEMPORAIRE, jamais persisté ni partagé : un seul identifiant
+ * en mémoire locale de l'écran (`temporarilyUnlockedCategoryId`), remis à
+ * `null` dès qu'une autre catégorie est ouverte et dès que l'écran perd le
+ * focus (autre onglet, Réglages…). Revenir sur la catégorie redemande le code.
+ * Seule exception : la fiche ou le lecteur ouvert DEPUIS la catégorie reçoit le
+ * relais (`parentalHandoff`) et, au retour, l'écran d'origine reste déverrouillé.
  */
-export function useParentalControl(playlistId: string, askPin: AskPin) {
+export function useParentalControl(playlistId: string, askPin: AskPin, options: { onRelock?: () => void } = {}) {
   const profile = useActiveProfile();
-  const { setParentalPin, isCategoryUnlocked, markCategoryUnlocked } = useProfiles();
+  const { setParentalPin } = useProfiles();
   const pin = useParentalPin(askPin);
   const [overrides, setOverrides] = useState<CategoryLockOverrides | null>(null);
 
@@ -38,6 +48,44 @@ export function useParentalControl(playlistId: string, askPin: AskPin) {
   }, [profile.id, playlistId]);
 
   const sessionKey = (category: Category) => `${playlistId}:${categoryLockKey(category)}`;
+
+  const [temporarilyUnlockedCategoryId, setTemporarilyUnlocked] = useState<string | null>(null);
+  // Copie synchrone pour les callbacks asynchrones et les effets de focus.
+  const unlockedRef = useRef<string | null>(null);
+  const onRelockRef = useRef(options.onRelock);
+  useEffect(() => {
+    onRelockRef.current = options.onRelock;
+  });
+  const setUnlocked = useCallback((key: string | null) => {
+    unlockedRef.current = key;
+    setTemporarilyUnlocked(key);
+  }, []);
+
+  /** Reverrouille immédiatement la catégorie temporairement ouverte. */
+  const relock = useCallback(() => {
+    if (unlockedRef.current === null) return;
+    setUnlocked(null);
+    onRelockRef.current?.();
+  }, [setUnlocked]);
+
+  // Écran quitté : reverrouillage immédiat. Le déverrouillage est seulement
+  // offert à la fiche / au lecteur ouvert depuis cette catégorie ; s'il a été
+  // pris, il est rétabli au retour sur l'écran (sinon, nouveau code obligatoire).
+  const suspendedRef = useRef<string | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      const suspended = suspendedRef.current;
+      suspendedRef.current = null;
+      if (suspended && consumeTakenFlag(suspended)) setUnlocked(suspended);
+      return () => {
+        const key = unlockedRef.current;
+        if (!key) return;
+        suspendedRef.current = key;
+        offerHandoff(key);
+        relock();
+      };
+    }, [relock, setUnlocked]),
+  );
 
   const lockState = useCallback(
     (category: Category) => getCategoryLockState(category, overrides ?? {}),
@@ -57,8 +105,16 @@ export function useParentalControl(playlistId: string, askPin: AskPin) {
     // Toujours relire : l'état a pu changer depuis un autre écran.
     const fresh = await getCategoryLocks(profile.id, playlistId);
     setOverrides(fresh);
+    const key = sessionKey(category);
+    // Autre catégorie (même non verrouillée) : la précédente se reverrouille.
+    if (unlockedRef.current !== key) relock();
     if (!getCategoryLockState(category, fresh).locked) return true;
-    if (isCategoryUnlocked(sessionKey(category))) return true;
+    if (unlockedRef.current === key) return true;
+    // Ouvert depuis la même catégorie déjà déverrouillée (fiche, lecteur) : relais sans nouveau code.
+    if (await takeHandoff(key)) {
+      setUnlocked(key);
+      return true;
+    }
 
     let granted: boolean;
     if (!profile.hasParentalPin) {
@@ -73,7 +129,7 @@ export function useParentalControl(playlistId: string, askPin: AskPin) {
     } else {
       granted = await verifyParentalPin(`« ${category.name} » est verrouillée`);
     }
-    if (granted) markCategoryUnlocked(sessionKey(category));
+    if (granted) setUnlocked(key);
     return granted;
   };
 
@@ -97,9 +153,9 @@ export function useParentalControl(playlistId: string, askPin: AskPin) {
   const toggleLock = async (category: Category): Promise<boolean> =>
     lockState(category).locked ? unlock(category) : lock(category);
 
-  /** Ouvrable sans PIN (non verrouillée, ou déjà déverrouillée dans la session). */
+  /** Ouvrable sans PIN : non verrouillée, ou temporairement déverrouillée sur cet écran. */
   const isAccessible = (category: Category) =>
-    !lockState(category).locked || isCategoryUnlocked(sessionKey(category));
+    !lockState(category).locked || temporarilyUnlockedCategoryId === sessionKey(category);
 
   return {
     ready: overrides !== null,
@@ -107,6 +163,8 @@ export function useParentalControl(playlistId: string, askPin: AskPin) {
     lockState,
     isAccessible,
     requestAccess,
+    relock,
+    temporarilyUnlockedCategoryId,
     lock,
     unlock,
     toggleLock,
