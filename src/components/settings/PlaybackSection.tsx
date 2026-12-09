@@ -1,5 +1,6 @@
 import { StyleSheet, Text, View } from 'react-native';
 
+import { Button } from '@/components/Button';
 import { SegmentedTabs } from '@/components/SegmentedTabs';
 import { ToggleRow } from '@/components/ToggleRow';
 import {
@@ -10,6 +11,8 @@ import {
 } from '@/services/player/adaptiveBitrateService';
 import { canUseExternalPlayer, LIVE_FORMAT_LABELS } from '@/services/playback';
 import {
+  RECOMMENDED_VIDEO_SETTINGS,
+  resetVideoSettings,
   updateDeviceSettings,
   useDeviceSettings,
   type LiveFormatPreference,
@@ -35,10 +38,25 @@ const TRAILER_HELP: Record<TrailerLanguage, string> = {
 export function PlaybackSection() {
   const settings = useDeviceSettings();
   const estimate = useBandwidthEstimate();
+  const isRecommended = (Object.keys(RECOMMENDED_VIDEO_SETTINGS) as (keyof typeof RECOMMENDED_VIDEO_SETTINGS)[]).every(
+    (key) => settings[key] === RECOMMENDED_VIDEO_SETTINGS[key],
+  );
 
   return (
     <View style={styles.root}>
       <Text style={styles.section}>Lecture & Formats</Text>
+
+      <Button
+        label="⚡ Rétablir les réglages vidéo recommandés (Auto)"
+        variant="secondary"
+        onPress={() => void resetVideoSettings()}
+        disabled={isRecommended}
+      />
+      <Text style={styles.help}>
+        {isRecommended
+          ? '✓ Réglages recommandés actifs : qualité Auto (adaptatif), économie de données désactivée, format live Auto.'
+          : 'Qualité Auto (adaptatif), économie de données désactivée et format live Auto : démarrage le plus rapide des chaînes et des films.'}
+      </Text>
 
       <Text style={styles.label}>Qualité vidéo</Text>
       <SegmentedTabs<VideoQualityPreference>

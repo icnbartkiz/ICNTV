@@ -15,17 +15,29 @@ import { Focusable } from '../Focusable';
 import { formatClock, formatTimecode, playerControls } from './playerControls';
 import { colors } from '@/theme';
 
-/** Après un saut, la position affichée reste verrouillée sur la cible au moins ce temps… */
-const SEEK_LOCK_MS = 1000;
+/**
+ * Après un saut, la position affichée reste verrouillée sur la cible au moins ce
+ * temps (`timeUpdate` n'écrase pas la nouvelle position)…
+ */
+const SEEK_LOCK_MS = 1200;
 /** … et au plus celui-ci, tant que le lecteur ne l'a pas rejointe. */
 const SEEK_HOLD_MAX_MS = 3000;
 /** TV : délai sans appui avant d'appliquer le saut cumulé d'une rafale. */
 const TV_COMMIT_DELAY_MS = 500;
-/** TV : deux appuis plus rapprochés = appui répété / maintenu (accélération). */
-const TV_REPEAT_GAP_MS = 650;
+/** TV : deux appuis plus rapprochés = appui répété / maintenu (cumul +15 s → +30 s → +60 s). */
+const TV_REPEAT_GAP_MS = 1500;
 /** TV : cadence maximale des paliers pendant l'appui maintenu (répétition de touche). */
 const TV_MIN_STEP_INTERVAL_MS = 120;
-const BUBBLE_WIDTH = 120;
+const BUBBLE_WIDTH = 210;
+
+/** Saut cumulé lisible : `+15s`, `-30s`, `+2 min 15s`. */
+export function formatSeekDelta(seconds: number): string {
+  const sign = seconds < 0 ? '-' : '+';
+  const s = Math.round(Math.abs(seconds));
+  if (s < 60) return `${sign}${s}s`;
+  const rest = s % 60;
+  return `${sign}${Math.floor(s / 60)} min${rest ? ` ${rest}s` : ''}`;
+}
 
 /** Paliers du D-Pad : 15 s au premier appui, puis 30 s, puis 1 min en appuis rapides. */
 export function tvSeekStep(repeat: number): number {
@@ -39,6 +51,8 @@ export interface SeekBarProps {
   duration: number;
   bufferedPosition: number;
   isTV: boolean;
+  /** TV : la barre reçoit le focus à l'ouverture de l'overlay (◀ / ▶ = seek, ▼ = boutons). */
+  hasTVPreferredFocus?: boolean;
   /** Glisser / saut au D-Pad en cours : l'overlay ne doit pas se masquer. */
   onScrubbingChange: (active: boolean) => void;
   onActivity: () => void;
@@ -203,6 +217,8 @@ export function useTvSeekAccumulator(
   onBurst?: (active: boolean) => void,
 ) {
   const [target, setTarget] = useState<number | null>(null);
+  /** Saut cumulé depuis le début de la série d'appuis (affiché « +45s → 00:12:45 »). */
+  const [delta, setDelta] = useState(0);
   const { shown, lockTo } = useSeekLock(currentTime);
   const onBurstRef = useRef(onBurst);
   useEffect(() => {
@@ -214,6 +230,8 @@ export function useTvSeekAccumulator(
     lastAt: 0,
     lastStepAt: 0,
     target: 0,
+    /** Position au premier appui de la série. */
+    origin: 0,
     timer: null as ReturnType<typeof setTimeout> | null,
   });
 
@@ -256,9 +274,11 @@ export function useTvSeekAccumulator(
     b.dir = dir;
     b.lastStepAt = now;
     const base = inBurst ? b.target : player.currentTime;
+    if (!repeated) b.origin = base;
     const max = duration > 0 ? duration - 1 : Number.POSITIVE_INFINITY;
     b.target = Math.max(0, Math.min(max, base + dir * tvSeekStep(b.repeat)));
     setTarget(b.target);
+    setDelta(b.target - b.origin);
     if (!inBurst) onBurstRef.current?.(true);
     if (!inBurst && !repeated) {
       // Premier appui : saut immédiat ; la suite de la rafale est cumulée.
@@ -274,6 +294,8 @@ export function useTvSeekAccumulator(
     target,
     /** Position à afficher : cible de la rafale, sinon dernier saut verrouillé, sinon lecteur. */
     position: target ?? shown,
+    /** Saut cumulé de la série en cours (secondes, signé). */
+    delta,
     press,
     flush: () => {
       if (burst.current.timer) commit();
@@ -281,38 +303,57 @@ export function useTvSeekAccumulator(
   };
 }
 
-function TvSeekBar({ player, currentTime, duration, bufferedPosition, onScrubbingChange, onActivity }: SeekBarProps) {
-  const [focused, setFocused] = useState(false);
+function TvSeekBar({
+  player,
+  currentTime,
+  duration,
+  bufferedPosition,
+  hasTVPreferredFocus,
+  onScrubbingChange,
+  onActivity,
+}: SeekBarProps) {
+  const [timelineFocused, setTimelineFocused] = useState(false);
   const [width, setWidth] = useState(0);
   const focusedRef = useRef(false);
   const seeker = useTvSeekAccumulator(player, duration, currentTime, onScrubbingChange);
 
+  // Barre focalisée : ◀ / ▶ (et ⏪ / ⏩) déplacent la lecture au lieu du focus ; ▼ rejoint les boutons.
   useTVEventHandler((event) => {
     if (!focusedRef.current || Number(event.eventKeyAction) === 1) return;
-    if (event.eventType === 'select') {
-      seeker.flush();
-      return;
+    switch (event.eventType) {
+      case 'select':
+        seeker.flush();
+        return;
+      case 'right':
+      case 'fastForward':
+        if (seeker.press(1)) onActivity();
+        return;
+      case 'left':
+      case 'rewind':
+        if (seeker.press(-1)) onActivity();
+        return;
     }
-    if (event.eventType !== 'left' && event.eventType !== 'right') return;
-    if (seeker.press(event.eventType === 'right' ? 1 : -1)) onActivity();
   });
+  const focused = timelineFocused;
 
   const position = seeker.position;
   return (
     // Gauche / droite restent sur la barre (sinon le focus partirait vers un bouton).
     <TVFocusGuideView trapFocusLeft trapFocusRight style={styles.tvGuide}>
       <Focusable
+        focusable
+        hasTVPreferredFocus={hasTVPreferredFocus}
         focusScale={1}
         style={styles.tvArea}
         focusedStyle={styles.tvAreaFocused}
         onFocus={() => {
           focusedRef.current = true;
-          setFocused(true);
+          setTimelineFocused(true);
           onActivity();
         }}
         onBlur={() => {
           focusedRef.current = false;
-          setFocused(false);
+          setTimelineFocused(false);
           seeker.flush();
         }}
         onPress={() => seeker.flush()}
@@ -329,7 +370,7 @@ function TvSeekBar({ player, currentTime, duration, bufferedPosition, onScrubbin
             active={focused}
             bubble={
               seeker.target !== null
-                ? `${seeker.target > currentTime ? '⏩' : '⏪'} ${formatTimecode(seeker.target)}`
+                ? `${formatSeekDelta(seeker.delta)} → ${formatTimecode(seeker.target)}`
                 : focused
                   ? formatTimecode(position)
                   : null
@@ -349,18 +390,19 @@ export function SeekHud({
   position,
   duration,
   buffered,
-  direction,
+  delta,
 }: {
   position: number;
   duration: number;
   buffered: number;
-  direction: 1 | -1 | 0;
+  /** Saut cumulé (secondes) : affiché « +15s → 00:12:45 » ; 0 = position seule. */
+  delta: number;
 }) {
   const [width, setWidth] = useState(0);
   return (
     <View style={styles.hud} pointerEvents="none">
       <Text style={styles.hudTime}>
-        {direction > 0 ? '⏩ ' : direction < 0 ? '⏪ ' : ''}
+        {delta !== 0 ? `${delta > 0 ? '⏩' : '⏪'} ${formatSeekDelta(delta)} → ` : ''}
         {formatTimecode(position)}
         {duration > 0 ? <Text style={styles.hudTotal}> / {formatClock(duration)}</Text> : null}
       </Text>

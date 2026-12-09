@@ -294,10 +294,13 @@ function FullscreenPlayer({
         zap(-1);
         return;
       case 'fastForward':
-        seek(QUICK_FORWARD_S);
-        return;
       case 'rewind':
-        seek(-QUICK_BACK_S);
+        // TV : overlay masqué → HiddenOverlaySeek ; barre focalisée → TvSeekBar (saut cumulé, HUD).
+        if (isTV && !isLive) {
+          if (overlayVisible) setActivity((a) => a + 1);
+          return;
+        }
+        seek(event.eventType === 'fastForward' ? QUICK_FORWARD_S : -QUICK_BACK_S);
         return;
     }
     if (overlayVisible) {
@@ -468,6 +471,7 @@ function PlayerOverlay({
 
   // Durée du flux, sinon durée catalogue / TMDB : la barre reste utilisable.
   const duration = effectiveDuration(player, knownDuration);
+  const hasTimeline = !isLive && duration > 0;
 
   return (
     <View style={styles.overlay} pointerEvents="box-none">
@@ -498,7 +502,7 @@ function PlayerOverlay({
       {/* Panneau ouvert : la barre du bas est masquée (le focus TV reste dans le panneau). */}
       <View style={[styles.bottomBar, picker === 'tracks' && styles.hidden]}>
         {isLive && programme ? <EpgProgressBar programme={programme} height={5} /> : null}
-        {!isLive && duration > 0 ? (
+        {hasTimeline ? (
           <View style={styles.timeline}>
             <Text style={styles.time}>{formatClock(time.currentTime)}</Text>
             <SeekBar
@@ -507,6 +511,7 @@ function PlayerOverlay({
               duration={duration}
               bufferedPosition={time.bufferedPosition}
               isTV={isTV}
+              hasTVPreferredFocus={!picker}
               onScrubbingChange={onScrubbingChange}
               onActivity={onActivity}
             />
@@ -525,7 +530,8 @@ function PlayerOverlay({
           <ControlButton
             label={isPlaying ? '⏸ Pause' : '▶ Lecture'}
             onPress={act(onTogglePlay)}
-            hasTVPreferredFocus={!picker}
+            // Avec une barre de progression, c'est elle qui reçoit le focus (◀ / ▶ = seek, ▼ = boutons).
+            hasTVPreferredFocus={!picker && !hasTimeline}
             primary
           />
           {!isLive ? (
@@ -571,8 +577,10 @@ function PlayerOverlay({
 }
 
 /**
- * TV, overlay masqué : ◀ / ▶ reculent / avancent immédiatement (15 s, puis
- * 30 s / 1 min en appuis rapides) et affichent brièvement la progression.
+ * TV, overlay masqué : ◀ / ▶ (et ⏪ / ⏩) reculent / avancent immédiatement de
+ * 15 s, puis cumulent 30 s / 1 min en appuis répétés à moins de 1,5 s, et
+ * affichent brièvement « +15s → 00:12:45 ». La position affichée reste
+ * verrouillée 1,2 s sur la cible (`timeUpdate` ne l'écrase pas).
  */
 function HiddenOverlaySeek({ player, knownDuration }: { player: ExpoVideoPlayer; knownDuration: number }) {
   const time = useEvent(player, 'timeUpdate', {
@@ -593,20 +601,17 @@ function HiddenOverlaySeek({ player, knownDuration }: { player: ExpoVideoPlayer;
 
   useTVEventHandler((event) => {
     if (Number(event.eventKeyAction) === 1) return;
-    if (event.eventType !== 'left' && event.eventType !== 'right') return;
-    const dir = event.eventType === 'right' ? 1 : -1;
-    if (seeker.press(dir)) setHud((h) => ({ id: (h?.id ?? 0) + 1, dir }));
+    const dir =
+      event.eventType === 'right' || event.eventType === 'fastForward'
+        ? 1
+        : event.eventType === 'left' || event.eventType === 'rewind'
+          ? -1
+          : 0;
+    if (dir !== 0 && seeker.press(dir)) setHud((h) => ({ id: (h?.id ?? 0) + 1, dir }));
   });
 
   if (!hud && seeker.target === null) return null;
-  return (
-    <SeekHud
-      position={seeker.position}
-      duration={duration}
-      buffered={time.bufferedPosition}
-      direction={seeker.target !== null ? (hud?.dir ?? 0) : 0}
-    />
-  );
+  return <SeekHud position={seeker.position} duration={duration} buffered={time.bufferedPosition} delta={seeker.delta} />;
 }
 
 /** Message discret (3 s) en haut de l'écran, au-dessus de l'overlay. */

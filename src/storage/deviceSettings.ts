@@ -21,6 +21,8 @@ export interface DeviceSettings {
   videoQuality: VideoQualityPreference;
   /** Économie de données / connexion faible : qualité plafonnée à SD. */
   dataSaver: boolean;
+  /** Version des réglages vidéo recommandés déjà appliquée (migration unique). */
+  videoDefaultsVersion?: number;
 }
 
 export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
@@ -32,6 +34,19 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
   dataSaver: false,
 };
 
+/**
+ * Réglages vidéo recommandés : qualité Auto (adaptatif), économie de données
+ * désactivée, format live Auto (flux natif du serveur IPTV, sans format forcé).
+ */
+export const RECOMMENDED_VIDEO_SETTINGS = {
+  videoQuality: 'auto',
+  dataSaver: false,
+  liveFormat: 'auto',
+} as const satisfies Partial<DeviceSettings>;
+
+/** Incrémenter pour réappliquer une fois les réglages recommandés à tous les appareils. */
+const VIDEO_DEFAULTS_VERSION = 1;
+
 let current: DeviceSettings = DEFAULT_DEVICE_SETTINGS;
 let loaded: Promise<DeviceSettings> | null = null;
 const listeners = new Set<() => void>();
@@ -40,8 +55,13 @@ const emit = () => listeners.forEach((l) => l());
 
 /** Charge les réglages une seule fois (appelé au démarrage et par le hook). */
 export function loadDeviceSettings(): Promise<DeviceSettings> {
-  loaded ??= readJson<Partial<DeviceSettings>>(storageKeys.deviceSettings, {}).then((saved) => {
+  loaded ??= readJson<Partial<DeviceSettings>>(storageKeys.deviceSettings, {}).then(async (saved) => {
     current = { ...DEFAULT_DEVICE_SETTINGS, ...saved };
+    // Migration unique : anciens réglages (SD forcé, économie de données, TS/HLS forcé) → Auto.
+    if ((saved.videoDefaultsVersion ?? 0) < VIDEO_DEFAULTS_VERSION) {
+      current = { ...current, ...RECOMMENDED_VIDEO_SETTINGS, videoDefaultsVersion: VIDEO_DEFAULTS_VERSION };
+      await writeJson(storageKeys.deviceSettings, current).catch(() => undefined);
+    }
     emit();
     return current;
   });
@@ -57,6 +77,9 @@ export async function updateDeviceSettings(patch: Partial<DeviceSettings>): Prom
   await writeJson(storageKeys.deviceSettings, current);
   return current;
 }
+
+/** « ⚡ Rétablir les réglages vidéo recommandés (Auto) ». */
+export const resetVideoSettings = () => updateDeviceSettings({ ...RECOMMENDED_VIDEO_SETTINGS });
 
 function subscribe(listener: () => void) {
   listeners.add(listener);

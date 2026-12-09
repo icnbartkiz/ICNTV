@@ -43,6 +43,19 @@ export function buildVideoSource(uri: string, title?: string, agentIndex = 0): V
   };
 }
 
+/**
+ * Tampon de démarrage Android (ExoPlayer). expo-video n'expose que deux réglages :
+ * - `preferredForwardBufferDuration` : tampon cible (≈ `maxBufferMs` 15 000) ;
+ * - `minBufferForPlayback` : données requises pour démarrer ET reprendre après
+ *   une coupure (≈ `bufferForPlaybackMs` 1 000) ; `minBufferMs` (2 500) et un
+ *   `bufferForPlaybackAfterRebufferMs` distinct (2 000) ne sont pas réglables.
+ */
+const STARTUP_BUFFER = {
+  preferredForwardBufferDuration: 15,
+  minBufferForPlayback: 1,
+  prioritizeTimeOverSizeThreshold: true,
+};
+
 /** Positionne la lecture (le lecteur natif se pilote par affectation). */
 const seekTo = (player: VideoPlayer, seconds: number) => {
   player.currentTime = seconds;
@@ -87,6 +100,7 @@ export function useStreamPlayer(
 ) {
   const player = useVideoPlayer(null, (p) => {
     p.timeUpdateEventInterval = 1;
+    if (Platform.OS === 'android') p.bufferOptions = STARTUP_BUFFER;
   });
   const settings = useDeviceSettings();
   const [notice, setNotice] = useState<PlayerNotice | null>(null);

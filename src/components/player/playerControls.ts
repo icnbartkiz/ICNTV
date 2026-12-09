@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import type { AudioTrack, SubtitleTrack, VideoPlayer, VideoSize } from 'expo-video';
 
 /**
@@ -24,6 +25,15 @@ export const playerControls = {
     const duration = effectiveDuration(p, knownDuration);
     const target = Math.max(0, duration > 0 ? Math.min(duration - 1, seconds) : seconds);
     p.currentTime = target;
+    // Flux VOD / replay qui ignorent l'affectation : saut relatif immédiat. Android seulement :
+    // la lecture de `currentTime` y attend la file principale (saut déjà appliqué), donc pas de
+    // double saut ; sur iOS le saut est asynchrone et l'écart serait encore celui d'avant.
+    try {
+      const now = p.currentTime || 0;
+      if (Platform.OS === 'android' && typeof p.seekBy === 'function' && Math.abs(now - target) > 2) p.seekBy(target - now);
+    } catch {
+      // Lecteur libéré.
+    }
     const pending = retryTimers.get(p);
     if (pending) clearTimeout(pending);
     retryTimers.set(

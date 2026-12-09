@@ -7,9 +7,10 @@
  *   `?key=` (les clés `AQ.…` reçoivent un 401 si la clé est dans l'URL) : la clé
  *   part uniquement dans l'en-tête `x-goog-api-key`, pour tous les formats
  *   (`AQ.…` comme `AIza…`). La clé est nettoyée (espaces, guillemets).
- * - Cascade de modèles : `gemini-2.5-flash`, puis `gemini-2.5-flash-lite`, puis
- *   `gemini-2.0-flash`. Surcharge (HTTP 503 « high demand »), quota (429),
- *   délai ou erreur réseau : bascule silencieuse sur le modèle suivant ; le
+ * - Cascade de modèles (`GEMINI_MODELS`) : `gemini-3.8-flash`, puis
+ *   `gemini-flash-latest`, puis `gemini-2.5-flash`. Modèle retiré (HTTP 404),
+ *   surcharge (503 « high demand »), quota (429), délai ou erreur réseau :
+ *   bascule silencieuse sur le modèle suivant ; le
  *   parseur local hors-ligne n'intervient qu'une fois toute la liste épuisée
  *   (ou clé refusée). Un modèle surchargé passe en fin de liste 2 min, un
  *   modèle introuvable (404) 10 min.
@@ -37,7 +38,8 @@ export const DEFAULT_AI_API_KEY = cleanApiKey(process.env.EXPO_PUBLIC_AI_API_KEY
 const generateUrl = (model: string) => `${API_BASE}/${model}:generateContent`;
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-export const AI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'] as const;
+/** Cascade des modèles actifs (Google AI Studio), du préféré au dernier recours. */
+export const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash'] as const;
 const TIMEOUT_MS = 15_000;
 /** Modèle introuvable / retiré (404) : mis de côté longtemps. */
 const MODEL_MISSING_MS = 10 * 60_000;
@@ -50,8 +52,8 @@ const failedModels = new Map<string, number>();
 /** Modèles à essayer dans l'ordre de la cascade, ceux en échec récent en dernier (jamais retirés). */
 function modelOrder(): string[] {
   const now = Date.now();
-  const healthy = AI_MODELS.filter((m) => (failedModels.get(m) ?? 0) <= now);
-  return [...healthy, ...AI_MODELS.filter((m) => !healthy.includes(m))];
+  const healthy = GEMINI_MODELS.filter((m) => (failedModels.get(m) ?? 0) <= now);
+  return [...healthy, ...GEMINI_MODELS.filter((m) => !healthy.includes(m))];
 }
 
 /** Erreur passagère propre au modèle ou au réseau : on bascule sur le modèle suivant. */
