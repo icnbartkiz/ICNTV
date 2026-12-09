@@ -83,6 +83,25 @@ const WORDS: [RegExp, ContentLanguage][] = [
   [/\b(HINDI|BOLLYWOOD|INDIAN|INDIEN|INDIENNE|TAMIL|TELUGU|DESI)\b/, 'hi'],
 ];
 
+/**
+ * Marqueurs indiens / pakistanais, prioritaires sur tout préfixe IPTV : `|AR| INDIA`
+ * ou `AR - BOLLYWOOD` désignent du contenu indien (jamais classé arabe).
+ */
+const INDIAN = /\b(INDIA|INDIAN|INDE|INDIEN|INDIENNE|INDIENS|HINDI|BOLLYWOOD|TOLLYWOOD|KOLLYWOOD|TAMIL|TELUGU|MALAYALAM|KANNADA|PUNJABI|PAKISTAN|PAKISTANI|URDU|DESI)\b/;
+
+/** Langues originales TMDB du sous-continent indien, regroupées sous `hi`. */
+const INDIAN_ORIGINALS = new Set(['hi', 'ta', 'te', 'ml', 'kn', 'pa', 'ur', 'bn', 'mr', 'gu', 'or', 'as']);
+
+/**
+ * Code `original_language` TMDB normalisé : minuscules, langues indiennes → `hi`.
+ * Les autres codes (`it`, `zh`…) sont conservés : connus, donc discriminants.
+ */
+export function normalizeOriginalLanguage(code?: string | null): string | null {
+  const c = code?.trim().toLowerCase();
+  if (!c || c === 'xx') return null;
+  return INDIAN_ORIGINALS.has(c) ? 'hi' : c;
+}
+
 const MULTI = /\b(MULTI|MULTI ?AUDIO|MULTISUB|DUAL ?AUDIO)\b/;
 
 /** Majuscules, sans accents (l'arabe est conservé). */
@@ -128,6 +147,7 @@ export function languageSignals(...texts: (string | null | undefined)[]): Langua
   const tags = new Set<ContentLanguage>();
   let multi = false;
   let subtitled = false;
+  let indian = false;
   for (const raw of texts) {
     if (!raw) continue;
     const text = upper(raw);
@@ -138,6 +158,12 @@ export function languageSignals(...texts: (string | null | undefined)[]): Langua
     for (const [re, lang] of WORDS) if (re.test(text)) tags.add(lang);
     if (MULTI.test(text)) multi = true;
     if (/\bVOST(FR)?\b|\bSUBFRENCH\b/.test(text)) subtitled = true;
+    if (INDIAN.test(text)) indian = true;
+  }
+  // Contenu indien : le préfixe `AR` du fournisseur (ou d'une catégorie) ne vaut pas langue arabe.
+  if (indian) {
+    tags.delete('ar');
+    tags.add('hi');
   }
   const result = { tags, multi, subtitled };
   if (signalsCache.size > MAX_CACHE) signalsCache.clear();
@@ -153,7 +179,8 @@ export function detectLanguages(
   signals: LanguageSignals,
   originalLanguage?: string | null,
 ): Set<ContentLanguage> {
-  const original = isContentLanguage(originalLanguage) ? originalLanguage : null;
+  const normalized = normalizeOriginalLanguage(originalLanguage);
+  const original = isContentLanguage(normalized) ? normalized : null;
   const out = new Set(signals.tags);
   if (signals.multi) {
     out.add('fr');
@@ -163,11 +190,19 @@ export function detectLanguages(
   return out;
 }
 
-/** Le contenu est-il (probablement) disponible dans cette langue ? Inconnu : non (filtre strict). */
+/**
+ * Le contenu est-il disponible dans cette langue ? Correspondance stricte
+ * (langue détectée === langue choisie), langue inconnue : écarté.
+ * Langue originale TMDB connue et différente : écarté (ex. `hi`, `ta`, `en`
+ * avec le filtre `ar`), sauf pour le français où les versions doublées (VF)
+ * sont la norme des catalogues IPTV.
+ */
 export function matchesLanguage(
   signals: LanguageSignals,
   language: ContentLanguage,
   originalLanguage?: string | null,
 ): boolean {
-  return detectLanguages(signals, originalLanguage).has(language);
+  const original = normalizeOriginalLanguage(originalLanguage);
+  if (original && language !== 'fr' && original !== language) return false;
+  return detectLanguages(signals, original).has(language);
 }

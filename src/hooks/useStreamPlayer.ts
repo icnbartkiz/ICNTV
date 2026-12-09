@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import { useEventListener } from 'expo';
 import { useVideoPlayer, type VideoPlayer, type VideoSource } from 'expo-video';
 
@@ -16,14 +17,29 @@ import { applyLiveFormat } from '@/services/playback';
 import { getDeviceSettings, useDeviceSettings } from '@/storage/deviceSettings';
 
 /**
- * Construit la source vidéo. HLS est déclaré explicitement pour les .m3u8 ;
- * pour le reste (MPEG-TS, MP4, MKV…) ExoPlayer détecte le conteneur.
+ * User-Agents envoyés sur Android : certains fournisseurs IPTV répondent 403 à
+ * celui d'ExoPlayer / Media3. VLC d'abord, navigateur en repli après un 403.
  */
-export function buildVideoSource(uri: string, title?: string): VideoSource {
+export const STREAM_USER_AGENTS = [
+  'VLC/3.0.20 LibVLC/3.0.20',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+] as const;
+
+/** Erreur « Source error Response code: 403 » (ou équivalent) remontée par le lecteur natif. */
+const isForbidden = (message?: string) => !!message && /\b403\b|forbidden/i.test(message);
+
+/**
+ * Construit la source vidéo. HLS est déclaré explicitement pour les .m3u8 ;
+ * pour le reste (MPEG-TS, MP4, MKV…) ExoPlayer détecte le conteneur. Sur
+ * Android, l'en-tête `User-Agent` est toujours fourni (`agentIndex` : repli).
+ */
+export function buildVideoSource(uri: string, title?: string, agentIndex = 0): VideoSource {
+  const userAgent = STREAM_USER_AGENTS[Math.min(agentIndex, STREAM_USER_AGENTS.length - 1)];
   return {
     uri,
     contentType: isHlsUrl(uri) ? 'hls' : 'auto',
     metadata: title ? { title } : undefined,
+    headers: Platform.OS === 'android' ? { 'User-Agent': userAgent } : undefined,
   };
 }
 
@@ -86,6 +102,9 @@ export function useStreamPlayer(
     minimumNoticeShown: false,
     startTimer: null as ReturnType<typeof setTimeout> | null,
     token: 0,
+    /** User-Agent utilisé (index dans `STREAM_USER_AGENTS`) ; conservé lors du repli 403. */
+    agentIndex: 0,
+    keepAgent: false,
   });
 
   const notify = (text: string) => setNotice((n) => ({ id: (n?.id ?? 0) + 1, text }));
@@ -130,7 +149,8 @@ export function useStreamPlayer(
     const prefs = getDeviceSettings();
     const preferHls = adaptive && prefs.videoQuality === 'auto' && prefs.liveFormat === 'auto' && !s.hlsRefused.has(uri);
     const url = preferHls ? applyLiveFormat(uri, 'm3u8') : uri;
-    Object.assign(s, { original: uri, url, started: false, stalls: [], minimumNoticeShown: false });
+    const agentIndex = s.keepAgent ? s.agentIndex : 0;
+    Object.assign(s, { original: uri, url, started: false, stalls: [], minimumNoticeShown: false, agentIndex, keepAgent: false });
 
     void (async () => {
       if (adaptive) {
@@ -141,7 +161,7 @@ export function useStreamPlayer(
         s.cap = capHeightFor(prefs.videoQuality, estimate?.connection ?? null, prefs.dataSaver);
         playerControls.setMaxResolution(player, sizeForHeight(s.cap));
       }
-      await player.replaceAsync(buildVideoSource(url, title));
+      await player.replaceAsync(buildVideoSource(url, title, agentIndex));
       if (token !== s.token) return;
       if (startAt > 0) seekTo(player, startAt);
       player.play();
@@ -167,7 +187,7 @@ export function useStreamPlayer(
     playerControls.setMaxResolution(player, sizeForHeight(s.cap));
   }, [adaptive, player, settings.videoQuality, settings.dataSaver]);
 
-  useEventListener(player, 'statusChange', ({ status }) => {
+  useEventListener(player, 'statusChange', ({ status, error }) => {
     const s = session.current;
     if (status === 'readyToPlay') {
       if (!s.started) {
@@ -184,6 +204,13 @@ export function useStreamPlayer(
         s.stalls = [];
         downgrade();
       }
+      return;
+    }
+    if (status === 'error' && Platform.OS === 'android' && isForbidden(error?.message) && s.agentIndex === 0) {
+      // 403 : User-Agent refusé par le fournisseur, relance unique avec le second User-Agent.
+      s.agentIndex = 1;
+      s.keepAgent = true;
+      load();
       return;
     }
     if (status === 'error' && s.url !== s.original) {

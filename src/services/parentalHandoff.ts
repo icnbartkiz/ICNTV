@@ -48,3 +48,12 @@ export function consumeTakenFlag(key: string): boolean {
   if (offer?.key === key) offer = null;
   return was;
 }
+
+/**
+ * Écran démonté (retour arrière vers la liste des catégories) : son offre est
+ * retirée, rouvrir la catégorie redemande le code PIN. Le relais déjà pris par
+ * un écran parent encore ouvert (`taken`) n'est pas touché.
+ */
+export function withdrawHandoff(key: string) {
+  if (offer?.key === key) offer = null;
+}

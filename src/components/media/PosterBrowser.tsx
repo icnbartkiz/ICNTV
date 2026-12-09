@@ -205,7 +205,9 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
     };
   }, [playlist, kind, parental, categories, loadItems]);
 
-  const openCategory = async (category: Category) => {
+  const handleSelectCategory = async (category: Category) => {
+    // Autre catégorie : `unlockedCategoryId` repasse à null AVANT de changer la catégorie active.
+    parental.handleSelectCategory(category);
     // « Tout » : la catégorie temporairement déverrouillée se reverrouille (son contenu en est exclu).
     if (category.id === ALL_ID) parental.relock();
     else if (!(await parental.requestAccess(category))) return;
@@ -263,7 +265,7 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
     return (
       <Focusable
         key={category.id}
-        onPress={() => void openCategory(category)}
+        onPress={() => void handleSelectCategory(category)}
         onLongPress={category.id === ALL_ID ? undefined : () => lockMenu.openMenu(category)}
         hasTVPreferredFocus={isTV && index === 1}
         focusScale={1.03}
@@ -282,7 +284,7 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
 
   const grid =
     selectedLocked && selected ? (
-      <LockedCategoryView name={selected.name} onUnlock={() => void openCategory(selected)} />
+      <LockedCategoryView name={selected.name} onUnlock={() => void handleSelectCategory(selected)} />
     ) : error ? (
       <ErrorView message={error} onRetry={() => selected && void loadItems(selected, categories ?? [])} />
     ) : items === null ? (

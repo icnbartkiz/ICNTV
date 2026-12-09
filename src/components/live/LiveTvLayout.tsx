@@ -83,7 +83,9 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
   );
   const favoriteIds = useMemo(() => new Set(liveFavorites.map((f) => f.itemId)), [liveFavorites]);
 
-  const openCategory = async (category: Category) => {
+  const handleSelectCategory = async (category: Category) => {
+    // Autre catégorie : `unlockedCategoryId` repasse à null AVANT de changer la catégorie active.
+    parental.handleSelectCategory(category);
     if (category.id === FAVORITES_ID) parental.relock();
     else if (!(await parental.requestAccess(category))) return;
     setSelected(category);
@@ -188,7 +190,7 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
               const isSelected = selected?.id === item.id;
               return (
                 <Focusable
-                  onPress={() => void openCategory(item)}
+                  onPress={() => void handleSelectCategory(item)}
                   onLongPress={item.id === FAVORITES_ID ? undefined : () => lockMenu.openMenu(item)}
                   hasTVPreferredFocus={index === 0}
                   focusScale={1.03}
@@ -230,9 +232,9 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
           <TextField label="" value={search} onChangeText={setSearch} placeholder="🔍 Rechercher une chaîne" />
         ) : null}
         {selectedLocked && selected ? (
-          <LockedCategoryView name={selected.name} onUnlock={() => void openCategory(selected)} />
+          <LockedCategoryView name={selected.name} onUnlock={() => void handleSelectCategory(selected)} />
         ) : channelsError ? (
-          <ErrorView message={channelsError} onRetry={() => selected && void openCategory(selected)} />
+          <ErrorView message={channelsError} onRetry={() => selected && void handleSelectCategory(selected)} />
         ) : selected && channels === null ? (
           <LoadingView label="Chargement des chaînes…" />
         ) : selected && visibleChannels.length === 0 ? (

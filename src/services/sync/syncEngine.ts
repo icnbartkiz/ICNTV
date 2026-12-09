@@ -25,6 +25,7 @@ import {
   MISSING_CONFIG_MESSAGE,
   normalizeHouseholdCode,
   SupabaseError,
+  toInt,
   updateHousehold,
   upsertWatchHistory,
   type EntityMap,
@@ -353,10 +354,11 @@ function toRow(
     media_type: isEpisode ? 'series' : 'movie',
     title: meta?.title || null,
     poster_url: meta?.logo ?? null,
-    position_seconds: Math.round(p.position * 10) / 10,
-    duration_seconds: Math.round(p.duration * 10) / 10,
-    season_number: isEpisode ? (meta?.season ?? null) : null,
-    episode_number: isEpisode ? (meta?.episode ?? null) : null,
+    // Colonnes `integer` côté Supabase : jamais de décimale (`10355.7` → HTTP 400 · 22P02).
+    position_seconds: toInt(p.position),
+    duration_seconds: toInt(p.duration),
+    season_number: isEpisode && meta?.season != null ? toInt(meta.season) : null,
+    episode_number: isEpisode && meta?.episode != null ? toInt(meta.episode) : null,
     is_favorite: favorites.has(favoriteKey),
     updated_at: new Date(p.updatedAt).toISOString(),
   };

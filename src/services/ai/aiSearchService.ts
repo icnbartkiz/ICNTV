@@ -7,10 +7,12 @@
  *   `?key=` (les clés `AQ.…` reçoivent un 401 si la clé est dans l'URL) : la clé
  *   part uniquement dans l'en-tête `x-goog-api-key`, pour tous les formats
  *   (`AQ.…` comme `AIza…`). La clé est nettoyée (espaces, guillemets).
- * - Modèles : `gemini-flash-latest`, repli `gemini-2.5-flash` puis
- *   `gemini-3.5-flash-lite` (recommandé par l'API quand 2.5 est retiré), puis
- *   parseur local hors-ligne (réseau, quota, clé refusée, réponse illisible).
- *   Un modèle en échec (404, délai, 5xx) est ignoré 10 min pour rester rapide.
+ * - Cascade de modèles : `gemini-2.5-flash`, puis `gemini-2.5-flash-lite`, puis
+ *   `gemini-2.0-flash`. Surcharge (HTTP 503 « high demand »), quota (429),
+ *   délai ou erreur réseau : bascule silencieuse sur le modèle suivant ; le
+ *   parseur local hors-ligne n'intervient qu'une fois toute la liste épuisée
+ *   (ou clé refusée). Un modèle surchargé passe en fin de liste 2 min, un
+ *   modèle introuvable (404) 10 min.
  */
 import { createTimeoutSignal, NetworkError, toNetworkError } from '../http';
 import { AI_GENRE_LABELS, AI_GENRES, isEmptyFilters, sanitizeAiFilters, type AiFilters } from './aiFilters';
@@ -35,25 +37,35 @@ export const DEFAULT_AI_API_KEY = cleanApiKey(process.env.EXPO_PUBLIC_AI_API_KEY
 const generateUrl = (model: string) => `${API_BASE}/${model}:generateContent`;
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-export const AI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'] as const;
+export const AI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'] as const;
 const TIMEOUT_MS = 15_000;
-const MODEL_RETRY_MS = 10 * 60_000;
+/** Modèle introuvable / retiré (404) : mis de côté longtemps. */
+const MODEL_MISSING_MS = 10 * 60_000;
+/** Surcharge passagère (503, 429, 5xx, délai, réseau) : mis de côté brièvement. */
+const MODEL_BUSY_MS = 2 * 60_000;
 
-/** Modèles en échec récent (introuvable, délai dépassé, erreur serveur) : date de l'échec. */
+/** Modèles en échec récent : fin de la mise à l'écart. */
 const failedModels = new Map<string, number>();
 
-/** Modèles à essayer, ceux en échec récent en dernier. */
+/** Modèles à essayer dans l'ordre de la cascade, ceux en échec récent en dernier (jamais retirés). */
 function modelOrder(): string[] {
   const now = Date.now();
-  const healthy = AI_MODELS.filter((m) => now - (failedModels.get(m) ?? 0) > MODEL_RETRY_MS);
+  const healthy = AI_MODELS.filter((m) => (failedModels.get(m) ?? 0) <= now);
   return [...healthy, ...AI_MODELS.filter((m) => !healthy.includes(m))];
+}
+
+/** Erreur passagère propre au modèle ou au réseau : on bascule sur le modèle suivant. */
+function isTransient(error: unknown): boolean {
+  if (!(error instanceof NetworkError)) return true;
+  if (error.code === 'auth') return false;
+  const status = error.status;
+  return status === undefined || status === 429 || status === 408 || status >= 500;
 }
 
 function noteFailure(model: string, error: unknown) {
   if (!(error instanceof NetworkError)) return;
-  if (error.code === 'timeout' || error.status === 404 || (error.status !== undefined && error.status >= 500)) {
-    failedModels.set(model, Date.now());
-  }
+  if (error.status === 404) failedModels.set(model, Date.now() + MODEL_MISSING_MS);
+  else if (error.code !== 'auth' && error.code !== 'parse' && isTransient(error)) failedModels.set(model, Date.now() + MODEL_BUSY_MS);
 }
 
 // --- Clé ------------------------------------------------------------------------------
@@ -188,7 +200,7 @@ async function generate(model: string, rawKey: string, body: unknown, signal?: A
       const detail = data.error?.message ? ` : ${data.error.message}` : '';
       if (response.status === 400 && /api key/i.test(detail)) throw new NetworkError('auth', `Clé IA refusée${detail}`, 400);
       if (response.status === 401 || response.status === 403) throw new NetworkError('auth', `Clé IA refusée (HTTP ${response.status})${detail}`, response.status);
-      if (response.status === 429) throw new NetworkError('http', 'Quota IA atteint (HTTP 429).', 429);
+      if (response.status === 429) throw new NetworkError('http', `Quota IA atteint (HTTP 429)${detail}`, 429);
       throw new NetworkError('http', `IA indisponible (HTTP ${response.status})${detail}`, response.status);
     }
     if (data.promptFeedback?.blockReason) throw new NetworkError('parse', `Demande bloquée par l'IA (${data.promptFeedback.blockReason}).`);

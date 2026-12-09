@@ -330,12 +330,28 @@ const WATCH_HISTORY_COLUMNS =
 
 const UPSERT_CHUNK = 200;
 
+/** Entier PostgreSQL : `10355.7` → `10356` (sinon HTTP 400 · 22P02 « invalid input syntax for type integer »). */
+export const toInt = (value: unknown): number => Math.round(Number(value) || 0);
+const toNullableInt = (value: unknown): number | null =>
+  value === null || value === undefined || value === '' ? null : toInt(value);
+
+/** Arrondit toutes les colonnes entières d'une ligne (y compris celles d'anciennes files d'attente). */
+export function sanitizeWatchHistoryRow(row: WatchHistoryRow): WatchHistoryRow {
+  return {
+    ...row,
+    position_seconds: toInt(row.position_seconds),
+    duration_seconds: toInt(row.duration_seconds),
+    season_number: toNullableInt(row.season_number),
+    episode_number: toNullableInt(row.episode_number),
+  };
+}
+
 /** Upsert (`on_conflict=household_id,profile_id,media_key`) ; la base garde la ligne la plus récente. */
 export async function upsertWatchHistory(syncCode: string, rows: WatchHistoryRow[]): Promise<void> {
   for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
     await rest('POST', `watch_history?on_conflict=household_id,profile_id,media_key&columns=${WATCH_HISTORY_COLUMNS}`, {
       code: syncCode,
-      body: rows.slice(i, i + UPSERT_CHUNK),
+      body: rows.slice(i, i + UPSERT_CHUNK).map(sanitizeWatchHistoryRow),
       prefer: 'resolution=merge-duplicates,return=minimal',
     });
   }
