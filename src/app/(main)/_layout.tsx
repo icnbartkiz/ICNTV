@@ -29,6 +29,8 @@ export default function MainLayout() {
           headerTintColor: colors.text,
           headerTitleStyle: { fontWeight: '700' },
           contentStyle: { backgroundColor: colors.background },
+          // Écrans recouverts (onglets sous une fiche ou le lecteur) gelés : aucun cycle CPU pendant la lecture.
+          freezeOnBlur: true,
         }}
       >
         {/* Destinations principales (barre inférieure mobile / rail latéral TV). */}

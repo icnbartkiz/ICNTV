@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  FlatList,
   Modal,
   PanResponder,
   Pressable,
@@ -17,21 +19,37 @@ import {
 import { useEvent } from 'expo';
 import * as Brightness from 'expo-brightness';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import { VideoView, type VideoPlayer as ExpoVideoPlayer } from 'expo-video';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+import { VideoView, type VideoPlayer as ExpoVideoPlayer, type VideoTrack } from 'expo-video';
 
 import { Focusable } from './Focusable';
 import { EpgProgressBar, formatRange } from './epg/EpgViews';
-import { SeekBar, SeekHud, useTvSeekAccumulator } from './player/SeekBar';
+import { LiveProgrammeBar, PlayerProgressBar } from './player/PlayerProgressBar';
+import { SeekHud, useTvSeekAccumulator } from './player/SeekBar';
 import { TracksPanel } from './player/TracksPanel';
-import { FocusSentinel, useFocusSentinels } from './player/tvFocus';
-import { effectiveDuration, formatClock, playerControls } from './player/playerControls';
+import { FocusSentinel, useDirectionalSentinels, useFocusSentinels, type FocusDirection } from './player/tvFocus';
+import { effectiveDuration, playerControls } from './player/playerControls';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { onCastCommand, onCastIncoming } from '@/services/cast/castService';
 import type { PlayerNotice } from '@/hooks/useStreamPlayer';
+import { findItem, findItemIndex, neighbourItem } from '@/store/catalogStore';
 import { colors } from '@/theme';
-import type { EpgProgramme } from '@/types/models';
+import type { CatalogItem, EpgProgramme } from '@/types/models';
+import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 
 const OVERLAY_TIMEOUT_MS = 4000;
+/** Fondu d'apparition / disparition de l'overlay (thread natif). */
+const OVERLAY_FADE_MS = 180;
+/** Bandeau OSD affiché après un changement de chaîne. */
+const CHANNEL_OSD_MS = 2500;
+/** Direct : une seule action par appui (sentinelle de focus + useTVEventHandler), cadence max en appui maintenu. */
+const ZAP_DEBOUNCE_MS = 250;
+/** Mobile, direct : glissement vertical minimal (px) au centre de l'écran pour zapper. */
+const SWIPE_ZAP_MIN_DY = 60;
+const CHANNEL_ROW_HEIGHT = 60;
+const TOP_GRADIENT = ['rgba(0,0,0,0.85)', 'rgba(0,0,0,0.45)', 'rgba(0,0,0,0)'] as const;
+const BOTTOM_GRADIENT = ['rgba(0,0,0,0)', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0.9)'] as const;
 /** Double-tap (mobile). Les flèches TV utilisent les paliers 15 s / 30 s / 1 min (SeekBar). */
 const SEEK_STEP_S = 10;
 /** TV : durée d'affichage de la barre de progression après un saut, overlay masqué. */
@@ -47,17 +65,28 @@ const FILL = { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 } as c
 export type AspectRatioMode = 'fit' | 'fill' | '16:9';
 const RATIO_LABELS: Record<AspectRatioMode, string> = { fit: 'Ajuster', fill: 'Remplir', '16:9': '16:9' };
 
+/** Direct : chaînes de la catégorie active (zapping aux flèches / boutons / glissement, mini-liste). */
+export interface LiveChannelNav {
+  channels: readonly CatalogItem[];
+  currentId: string;
+  categoryName?: string;
+  /** Changement de chaîne demandé par le lecteur (zapping, rappel, mini-liste). */
+  onSelect: (item: CatalogItem) => void;
+}
+
 export interface VideoPlayerProps {
   player: ExpoVideoPlayer;
   title: string;
+  /** Ligne sous le titre : série et épisode, catégorie de la chaîne… (direct : remplacée par le programme EPG). */
+  subtitle?: string;
   /** Programme en cours (live) : titre, horaires et progression dans l'overlay. */
   programme?: EpgProgramme;
   isLive: boolean;
   fullscreen: boolean;
   onRequestFullscreen?: () => void;
   onExitFullscreen?: () => void;
-  /** Zapping (live, plein écran) : -1 = chaîne précédente, 1 = suivante. */
-  onZap?: (direction: 1 | -1) => void;
+  /** Direct, plein écran : zapping et mini-liste des chaînes de la catégorie. */
+  channelNav?: LiveChannelNav;
   onRetry?: () => void;
   /** Ouvre le flux courant dans un lecteur externe (VLC, MX Player…). */
   onOpenExternal?: () => void;
@@ -191,16 +220,17 @@ function PlayerStatus({
 
 // --- Plein écran ---------------------------------------------------------------
 
-/** `tracks` = panneau « Pistes & Qualité » ; `ratio` = choix du cadrage. */
-type Picker = 'tracks' | 'ratio' | null;
+/** `tracks` = panneau « Pistes & Qualité » ; `ratio` = choix du cadrage ; `channels` = mini-liste des chaînes. */
+type Picker = 'tracks' | 'ratio' | 'channels' | null;
 
 function FullscreenPlayer({
   player,
   title,
+  subtitle,
   programme,
   isLive,
   onExitFullscreen,
-  onZap,
+  channelNav,
   onRetry,
   onOpenExternal,
   onCast,
@@ -211,11 +241,16 @@ function FullscreenPlayer({
   const { isTV } = useDeviceType();
   const { width, height } = useWindowDimensions();
   const [overlayVisible, setOverlayVisible] = useState(true);
+  /** Reste `true` pendant le fondu de sortie : l'overlay n'est démonté qu'une fois invisible. */
+  const [overlayMounted, setOverlayMounted] = useState(true);
+  const [overlayOpacity] = useState(() => new Animated.Value(1));
   const [activity, setActivity] = useState(0); // incrémenté à chaque interaction
   const [picker, setPicker] = useState<Picker>(null);
   const [ratio, setRatio] = useState<AspectRatioMode>('fit');
   const [toast, setToast] = useState<string | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
+  /** Bandeau OSD de la chaîne (horodatage du dernier zapping), `null` = masqué. */
+  const [osd, setOsd] = useState<number | null>(null);
 
   useEffect(() => {
     backRef.current = () => {
@@ -230,24 +265,47 @@ function FullscreenPlayer({
 
   const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
 
+  // Stable : transmis à la barre de progression mémorisée (sinon elle serait re-rendue à chaque appui).
+  const bumpActivity = useCallback(() => setActivity((a) => a + 1), []);
   const showOverlay = () => {
+    setOverlayMounted(true);
     setOverlayVisible(true);
-    setActivity((a) => a + 1);
+    bumpActivity();
   };
+  const hideOverlay = () => setOverlayVisible(false);
   const flash = (message: string) => setToast(message);
 
-  // Masquage automatique après 4 s d'inactivité (sauf menu ouvert ou déplacement dans la barre).
+  // Apparition / disparition en fondu (180 ms, thread natif) ; démontage à la fin du fondu de sortie.
   useEffect(() => {
-    if (!overlayVisible || picker || scrubbing) return;
+    const animation = Animated.timing(overlayOpacity, {
+      toValue: overlayVisible ? 1 : 0,
+      duration: OVERLAY_FADE_MS,
+      useNativeDriver: true,
+    });
+    animation.start(({ finished }) => {
+      if (finished && !overlayVisible) setOverlayMounted(false);
+    });
+    return () => animation.stop();
+  }, [overlayOpacity, overlayVisible]);
+
+  // Masquage automatique après 4 s d'inactivité, sauf en pause, menu ouvert ou déplacement dans la barre.
+  useEffect(() => {
+    if (!overlayVisible || picker || scrubbing || !isPlaying) return;
     const timer = setTimeout(() => setOverlayVisible(false), OVERLAY_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [overlayVisible, picker, scrubbing, activity]);
+  }, [overlayVisible, picker, scrubbing, isPlaying, activity]);
 
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), 1200);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    if (osd === null) return;
+    const timer = setTimeout(() => setOsd(null), CHANNEL_OSD_MS);
+    return () => clearTimeout(timer);
+  }, [osd]);
 
   // Mobile : paysage forcé pendant la lecture plein écran.
   useEffect(() => {
@@ -270,10 +328,56 @@ function FullscreenPlayer({
     flash(seconds > 0 ? `⏩ +${seconds} s` : `⏪ ${seconds} s`);
   };
 
+  // --- Direct : zapping -----------------------------------------------------------
+  const canZap = isLive && !!channelNav && channelNav.channels.length > 0;
+  const currentChannelId = channelNav?.currentId ?? null;
+  // Rappel « dernière chaîne » : la chaîne regardée juste avant la chaîne en cours.
+  const recallRef = useRef({ previous: null as string | null, current: currentChannelId });
+  useEffect(() => {
+    const r = recallRef.current;
+    if (!currentChannelId || currentChannelId === r.current) return;
+    r.previous = r.current;
+    r.current = currentChannelId;
+  }, [currentChannelId]);
+
+  // Une même touche peut arriver deux fois (sentinelle de focus + useTVEventHandler) : un seul zapping.
+  const zapGateRef = useRef(0);
+  const passZapGate = () => {
+    const now = Date.now();
+    if (now - zapGateRef.current < ZAP_DEBOUNCE_MS) return false;
+    zapGateRef.current = now;
+    return true;
+  };
+
+  const selectChannel = (item: CatalogItem) => {
+    if (!channelNav || item.id === channelNav.currentId) return;
+    channelNav.onSelect(item);
+    setOsd(Date.now());
+  };
   const zap = (direction: 1 | -1) => {
-    if (!isLive || !onZap) return;
-    onZap(direction);
-    showOverlay(); // affiche le nom de la nouvelle chaîne
+    if (!canZap) return;
+    // Index `itemsById` précalculé : chaîne voisine en O(1), en boucle dans la catégorie.
+    const next = neighbourItem(channelNav.channels, channelNav.currentId, direction);
+    if (next) selectChannel(next);
+  };
+  const recallChannel = () => {
+    if (!canZap) return;
+    const previous = findItem(channelNav.channels, recallRef.current.previous);
+    if (previous) selectChannel(previous);
+    else flash('Aucune chaîne précédente');
+  };
+  const openChannelList = () => {
+    if (!canZap) return;
+    setOverlayVisible(false);
+    setPicker('channels');
+  };
+  /** Direct, overlay masqué : ▲ = suivante, ▼ = précédente, ◀ = dernière chaîne, ▶ = mini-liste. */
+  const onLiveKey = (direction: FocusDirection) => {
+    if (!passZapGate()) return;
+    if (direction === 'up') zap(1);
+    else if (direction === 'down') zap(-1);
+    else if (direction === 'left') recallChannel();
+    else openChannelList();
   };
 
   // Télécommande Android TV (événements d'appui uniquement, pas de relâchement).
@@ -289,39 +393,31 @@ function FullscreenPlayer({
         return;
       case 'channelUp':
       case 'next':
-        zap(1);
+        if (passZapGate()) zap(1);
         return;
       case 'channelDown':
       case 'previous':
-        zap(-1);
+        if (passZapGate()) zap(-1);
         return;
       case 'fastForward':
       case 'rewind':
         // TV : overlay masqué → HiddenOverlaySeek ; barre focalisée → TvSeekBar (saut cumulé, HUD).
         if (isTV && !isLive) {
-          if (overlayVisible) setActivity((a) => a + 1);
+          if (overlayVisible) bumpActivity();
           return;
         }
         seek(event.eventType === 'fastForward' ? QUICK_FORWARD_S : -QUICK_BACK_S);
         return;
     }
+    // Mini-liste des chaînes ouverte : ▲ / ▼ / OK y naviguent.
+    if (picker === 'channels') return;
     if (overlayVisible) {
       // Les flèches naviguent dans l'overlay (◀ / ▶ sur la barre = seek) : on prolonge son affichage.
-      setActivity((a) => a + 1);
+      bumpActivity();
       return;
     }
-    // Overlay masqué : ◀ / ▶ = seek (HiddenOverlaySeek), ▲ / ▼ = zapping.
-    switch (event.eventType) {
-      case 'select':
-        showOverlay();
-        return;
-      case 'up':
-        zap(-1);
-        return;
-      case 'down':
-        zap(1);
-        return;
-    }
+    // Overlay masqué : flèches gérées par HiddenOverlaySeek (VOD) / HiddenOverlayLive (direct).
+    if (event.eventType === 'select') showOverlay();
   });
 
   const gestures = useMobileGestures({
@@ -329,13 +425,16 @@ function FullscreenPlayer({
     height,
     player,
     enabled: !isTV,
-    onSingleTap: () => (overlayVisible ? setOverlayVisible(false) : showOverlay()),
+    onSingleTap: () => (overlayVisible ? hideOverlay() : showOverlay()),
     onDoubleTap: (side) => seek(side === 'left' ? -SEEK_STEP_S : SEEK_STEP_S),
+    onSwipeZap: canZap ? zap : undefined,
     onHud: flash,
   });
 
   const videoStyle =
     ratio === '16:9' ? [styles.ratio169, { maxHeight: height, maxWidth: (height * 16) / 9 }] : StyleSheet.absoluteFill;
+
+  const currentChannel = channelNav ? findItem(channelNav.channels, channelNav.currentId) : null;
 
   return (
     <View style={styles.fullscreen}>
@@ -351,10 +450,14 @@ function FullscreenPlayer({
         />
       </View>
 
-      {/* Surface d'interaction : gestes tactiles, ou focus TV à 3 zones quand l'overlay est masqué. */}
+      {/* Surface d'interaction : gestes tactiles, ou focus TV par sentinelles quand l'overlay est masqué. */}
       {isTV ? (
-        !overlayVisible ? (
-          <HiddenOverlaySeek player={player} knownDuration={knownDuration} canSeek={!isLive} onPress={showOverlay} />
+        !overlayVisible && picker !== 'channels' ? (
+          isLive ? (
+            <HiddenOverlayLive onKey={onLiveKey} onPress={showOverlay} />
+          ) : (
+            <HiddenOverlaySeek player={player} knownDuration={knownDuration} onPress={showOverlay} />
+          )
         ) : null
       ) : (
         <View style={StyleSheet.absoluteFill} {...gestures.panHandlers} />
@@ -370,27 +473,60 @@ function FullscreenPlayer({
         </View>
       ) : null}
 
-      {overlayVisible ? (
-        <PlayerOverlay
-          player={player}
-          title={title}
+      {/* Overlay affiché : il montre déjà le nom de la chaîne, le bandeau serait en double. */}
+      {osd !== null && currentChannel && !overlayVisible && picker !== 'channels' ? (
+        <ChannelOsd
+          channel={currentChannel}
+          number={findItemIndex(channelNav!.channels, currentChannel.id) + 1}
+          categoryName={channelNav?.categoryName}
           programme={programme}
-          isLive={isLive}
-          isPlaying={isPlaying}
           isTV={isTV}
-          picker={picker}
-          ratio={ratio}
-          onActivity={() => setActivity((a) => a + 1)}
-          onScrubbingChange={setScrubbing}
-          onTogglePlay={togglePlay}
-          onSeek={seek}
-          onPicker={setPicker}
-          onRatio={setRatio}
-          onClose={() => onExitFullscreen?.()}
-          onOpenExternal={onOpenExternal}
-          onCast={isTV ? undefined : onCast}
-          showCloseButton={!isTV}
-          knownDuration={knownDuration}
+        />
+      ) : null}
+
+      {overlayMounted ? (
+        <Animated.View
+          style={[styles.overlayLayer, { opacity: overlayOpacity }]}
+          pointerEvents={overlayVisible ? 'box-none' : 'none'}
+        >
+          <PlayerOverlay
+            player={player}
+            title={title}
+            subtitle={subtitle}
+            programme={programme}
+            isLive={isLive}
+            isPlaying={isPlaying}
+            isTV={isTV}
+            picker={picker}
+            ratio={ratio}
+            onActivity={bumpActivity}
+            onScrubbingChange={setScrubbing}
+            onTogglePlay={togglePlay}
+            onSeek={seek}
+            onZap={canZap ? zap : undefined}
+            onOpenChannels={canZap ? openChannelList : undefined}
+            onPicker={setPicker}
+            onRatio={setRatio}
+            onClose={() => onExitFullscreen?.()}
+            onOpenExternal={onOpenExternal}
+            onCast={isTV ? undefined : onCast}
+            showCloseButton={!isTV}
+            knownDuration={knownDuration}
+          />
+        </Animated.View>
+      ) : null}
+
+      {picker === 'channels' && channelNav ? (
+        <ChannelListPanel
+          channels={channelNav.channels}
+          currentId={channelNav.currentId}
+          categoryName={channelNav.categoryName}
+          isTV={isTV}
+          onSelect={(item) => {
+            selectChannel(item);
+            setPicker(null);
+          }}
+          onClose={() => setPicker(null)}
         />
       ) : null}
     </View>
@@ -402,6 +538,7 @@ function FullscreenPlayer({
 interface OverlayProps {
   player: ExpoVideoPlayer;
   title: string;
+  subtitle?: string;
   programme?: EpgProgramme;
   isLive: boolean;
   isPlaying: boolean;
@@ -414,6 +551,10 @@ interface OverlayProps {
   onScrubbingChange: (active: boolean) => void;
   onTogglePlay: () => void;
   onSeek: (seconds: number) => void;
+  /** Direct : chaîne précédente (-1) / suivante (1). */
+  onZap?: (direction: 1 | -1) => void;
+  /** Direct : mini-liste « Chaînes de la catégorie ». */
+  onOpenChannels?: () => void;
   onPicker: (picker: Picker) => void;
   onRatio: (ratio: AspectRatioMode) => void;
   onClose: () => void;
@@ -421,9 +562,26 @@ interface OverlayProps {
   onCast?: () => void;
 }
 
+/** Libellé de résolution de la piste vidéo en cours (`1080p`, `4K`…). */
+function resolutionLabel(track: VideoTrack | null): string | null {
+  const h = track?.size?.height ?? 0;
+  if (h <= 0) return null;
+  if (h >= 2000) return '4K';
+  if (h >= 1400) return '1440p';
+  if (h >= 1000) return '1080p';
+  if (h >= 700) return '720p';
+  return `${h}p`;
+}
+
+/**
+ * Contrôles par-dessus la vidéo : dégradés sombres en haut (titre, sous-titre,
+ * badges Direct / résolution) et en bas (progression, boutons). Ne s'abonne pas
+ * à `timeUpdate` : seule `PlayerProgressBar` suit la lecture.
+ */
 function PlayerOverlay({
   player,
   title,
+  subtitle,
   programme,
   isLive,
   isPlaying,
@@ -436,18 +594,18 @@ function PlayerOverlay({
   onScrubbingChange,
   onTogglePlay,
   onSeek,
+  onZap,
+  onOpenChannels,
   onPicker,
   onRatio,
   onClose,
   onOpenExternal,
   onCast,
 }: OverlayProps) {
-  const time = useEvent(player, 'timeUpdate', {
-    currentTime: player.currentTime,
-    currentLiveTimestamp: null,
-    currentOffsetFromLive: null,
-    bufferedPosition: player.bufferedPosition,
-  });
+  // Événements rares (chargement, changement de qualité) : durée connue et badge de résolution à jour.
+  useEvent(player, 'sourceLoad');
+  const { videoTrack } = useEvent(player, 'videoTrackChange', { videoTrack: player.videoTrack });
+  const resolution = resolutionLabel(videoTrack);
 
   const act = (fn: () => void) => () => {
     onActivity();
@@ -461,21 +619,37 @@ function PlayerOverlay({
     onSelect: () => onRatio(r),
   }));
 
-  // Durée du flux, sinon durée catalogue / TMDB : la barre reste utilisable.
-  const duration = effectiveDuration(player, knownDuration);
-  const hasTimeline = !isLive && duration > 0;
+  const hasTimeline = !isLive && effectiveDuration(player, knownDuration) > 0;
+  const subline = isLive
+    ? programme
+      ? `${programme.title} · ${formatRange(programme)}`
+      : subtitle
+    : subtitle;
 
   return (
     <View style={styles.overlay} pointerEvents="box-none">
-      <View style={styles.topBar} pointerEvents="box-none">
+      <LinearGradient colors={TOP_GRADIENT} style={styles.topBar} pointerEvents="box-none">
         <View style={styles.titleBlock}>
+          {isLive || resolution ? (
+            <View style={styles.badges}>
+              {isLive ? (
+                <View style={[styles.badge, styles.liveBadge]}>
+                  <Text style={styles.badgeText}>● EN DIRECT</Text>
+                </View>
+              ) : null}
+              {resolution ? (
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>{resolution}</Text>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
           <Text style={styles.title} numberOfLines={1}>
-            {isLive ? '🔴 ' : ''}
             {title}
           </Text>
-          {programme ? (
+          {subline ? (
             <Text style={styles.subtitle} numberOfLines={1}>
-              {formatRange(programme)} · {programme.title}
+              {subline}
             </Text>
           ) : null}
         </View>
@@ -489,26 +663,25 @@ function PlayerOverlay({
             <Text style={styles.iconText}>✕</Text>
           </Focusable>
         ) : null}
-      </View>
+      </LinearGradient>
 
       {/* Panneau ouvert : la barre du bas est masquée (le focus TV reste dans le panneau). */}
-      <View style={[styles.bottomBar, picker === 'tracks' && styles.hidden]}>
-        {isLive && programme ? <EpgProgressBar programme={programme} height={5} /> : null}
-        {hasTimeline ? (
-          <View style={styles.timeline}>
-            <Text style={styles.time}>{formatClock(time.currentTime)}</Text>
-            <SeekBar
-              player={player}
-              currentTime={time.currentTime}
-              duration={duration}
-              bufferedPosition={time.bufferedPosition}
-              isTV={isTV}
-              hasTVPreferredFocus={!picker}
-              onScrubbingChange={onScrubbingChange}
-              onActivity={onActivity}
-            />
-            <Text style={styles.time}>{formatClock(duration)}</Text>
-          </View>
+      <LinearGradient
+        colors={BOTTOM_GRADIENT}
+        style={[styles.bottomBar, picker === 'tracks' && styles.hidden]}
+        pointerEvents="box-none"
+      >
+        {isLive ? (
+          <LiveProgrammeBar programme={programme} />
+        ) : hasTimeline ? (
+          <PlayerProgressBar
+            player={player}
+            knownDuration={knownDuration}
+            isTV={isTV}
+            hasTVPreferredFocus={!picker}
+            onScrubbingChange={onScrubbingChange}
+            onActivity={onActivity}
+          />
         ) : null}
 
         <View style={styles.controls}>
@@ -519,6 +692,7 @@ function PlayerOverlay({
               onPress={act(() => onSeek(-QUICK_BACK_S))}
             />
           ) : null}
+          {onZap ? <ControlButton label="⏮ Chaîne préc." onPress={act(() => onZap(-1))} /> : null}
           <ControlButton
             label={isPlaying ? '⏸ Pause' : '▶ Lecture'}
             onPress={act(onTogglePlay)}
@@ -526,6 +700,7 @@ function PlayerOverlay({
             hasTVPreferredFocus={!picker && !hasTimeline}
             primary
           />
+          {onZap ? <ControlButton label="Chaîne suiv. ⏭" onPress={act(() => onZap(1))} /> : null}
           {!isLive ? (
             <ControlButton
               label={`+${QUICK_FORWARD_S}s ↻`}
@@ -533,6 +708,7 @@ function PlayerOverlay({
               onPress={act(() => onSeek(QUICK_FORWARD_S))}
             />
           ) : null}
+          {onOpenChannels ? <ControlButton label="☰ Chaînes" onPress={act(onOpenChannels)} /> : null}
           <ControlButton label="🎛️ Pistes & Qualité" onPress={act(() => onPicker('tracks'))} />
           <ControlButton
             label={`▭ ${RATIO_LABELS[ratio]}`}
@@ -559,7 +735,7 @@ function PlayerOverlay({
             ))}
           </View>
         ) : null}
-      </View>
+      </LinearGradient>
 
       {picker === 'tracks' ? (
         <TracksPanel player={player} isLive={isLive} isTV={isTV} onClose={() => onPicker(null)} onActivity={onActivity} />
@@ -569,21 +745,18 @@ function PlayerOverlay({
 }
 
 /**
- * TV, overlay masqué : ◀ / ▶ (et ⏪ / ⏩) reculent / avancent immédiatement de
- * 15 s, puis cumulent 30 s / 1 min en appuis répétés à moins de 1,5 s, et
- * affichent brièvement « +15s → 00:12:45 ». La position affichée reste
- * verrouillée 1,2 s sur la cible (`timeUpdate` ne l'écrase pas).
+ * TV, film / épisode, overlay masqué : ◀ / ▶ (et ⏪ / ⏩) reculent / avancent
+ * immédiatement de 15 s, puis cumulent 30 s / 1 min en appuis répétés à moins
+ * de 1,5 s, et affichent brièvement « +15s → 00:12:45 ». La position affichée
+ * reste verrouillée 1,2 s sur la cible (`timeUpdate` ne l'écrase pas).
  */
 function HiddenOverlaySeek({
   player,
   knownDuration,
-  canSeek,
   onPress,
 }: {
   player: ExpoVideoPlayer;
   knownDuration: number;
-  /** Direct : pas de seek, ◀ / ▶ sans effet (▲ / ▼ zappent). */
-  canSeek: boolean;
   onPress: () => void;
 }) {
   const time = useEvent(player, 'timeUpdate', {
@@ -603,7 +776,7 @@ function HiddenOverlaySeek({
   }, [hud]);
 
   const seekByDelta = (dir: 1 | -1) => {
-    if (canSeek && seeker.press(dir)) setHud((h) => ({ id: (h?.id ?? 0) + 1, dir }));
+    if (seeker.press(dir)) setHud((h) => ({ id: (h?.id ?? 0) + 1, dir }));
   };
 
   // [◀ sentinelle] [zone centrale, focus verrouillé] [▶ sentinelle] : la touche déplace le
@@ -623,11 +796,11 @@ function HiddenOverlaySeek({
     if (dir !== 0) seekByDelta(dir);
   });
 
-  const showHud = canSeek && (hud !== null || seeker.target !== null);
+  const showHud = hud !== null || seeker.target !== null;
   return (
     <>
       <View style={styles.focusZones}>
-        {canSeek ? <FocusSentinel onFocus={sentinels.onLeftFocus} /> : null}
+        <FocusSentinel onFocus={sentinels.onLeftFocus} />
         <Pressable
           ref={centerRef}
           focusable
@@ -637,7 +810,7 @@ function HiddenOverlaySeek({
           onPress={onPress}
           accessibilityLabel="Afficher les contrôles"
         />
-        {canSeek ? <FocusSentinel onFocus={sentinels.onRightFocus} /> : null}
+        <FocusSentinel onFocus={sentinels.onRightFocus} />
       </View>
       {showHud ? (
         <SeekHud position={seeker.position} duration={duration} buffered={time.bufferedPosition} delta={seeker.delta} />
@@ -645,6 +818,170 @@ function HiddenOverlaySeek({
     </>
   );
 }
+
+/**
+ * TV, direct, overlay masqué : focus à 5 zones `[▲] / [◀] [centre] [▶] / [▼]`.
+ * Chaque flèche déplace le focus natif sur une sentinelle, qui déclenche l'action
+ * puis rend le focus au centre ; les touches reçues par `useTVEventHandler` font
+ * de même (anti-rebond dans `onKey` : une seule action par appui).
+ */
+function HiddenOverlayLive({ onKey, onPress }: { onKey: (direction: FocusDirection) => void; onPress: () => void }) {
+  const centerRef = useRef<HostInstance>(null);
+  const sentinels = useDirectionalSentinels(centerRef, onKey);
+
+  useTVEventHandler((event) => {
+    if (Number(event.eventKeyAction) === 1) return;
+    const type = event.eventType;
+    if (type === 'up' || type === 'down' || type === 'left' || type === 'right') onKey(type);
+  });
+
+  return (
+    <View style={styles.focusColumn}>
+      <FocusSentinel horizontal onFocus={sentinels.onUpFocus} />
+      <View style={styles.focusRow}>
+        <FocusSentinel onFocus={sentinels.onLeftFocus} />
+        <Pressable
+          ref={centerRef}
+          focusable
+          hasTVPreferredFocus
+          style={styles.focusCenter}
+          onBlur={sentinels.onTargetBlur}
+          onPress={onPress}
+          accessibilityLabel="Afficher les contrôles"
+        />
+        <FocusSentinel onFocus={sentinels.onRightFocus} />
+      </View>
+      <FocusSentinel horizontal onFocus={sentinels.onDownFocus} />
+    </View>
+  );
+}
+
+/** Bandeau compact (2,5 s) après un changement de chaîne : logo, nom, catégorie, programme en cours. */
+function ChannelOsd({
+  channel,
+  number,
+  categoryName,
+  programme,
+  isTV,
+}: {
+  channel: CatalogItem;
+  number: number;
+  categoryName?: string;
+  programme?: EpgProgramme;
+  isTV: boolean;
+}) {
+  const meta = [categoryName, programme?.title].filter(Boolean).join(' · ');
+  return (
+    <View style={styles.osd} pointerEvents="none" accessibilityLiveRegion="polite">
+      <ChannelLogo channel={channel} size={56} />
+      <View style={styles.osdInfo}>
+        <Text style={styles.osdName} numberOfLines={1}>
+          {number > 0 ? <Text style={styles.osdNumber}>{number} </Text> : null}
+          {channel.name}
+        </Text>
+        {meta ? (
+          <Text style={styles.osdMeta} numberOfLines={1}>
+            {meta}
+          </Text>
+        ) : null}
+        {programme ? <EpgProgressBar programme={programme} height={3} /> : null}
+      </View>
+      <Text style={styles.osdHint}>{isTV ? '▲ / ▼\nChanger de chaîne' : '↑ / ↓\nGlisser pour zapper'}</Text>
+    </View>
+  );
+}
+
+function ChannelLogo({ channel, size }: { channel: CatalogItem; size: number }) {
+  const box = { width: size, height: size, borderRadius: size / 5 };
+  if (channel.logo) {
+    return <Image source={{ uri: channel.logo }} style={[styles.logo, box]} contentFit="contain" recyclingKey={channel.id} />;
+  }
+  return (
+    <View style={[styles.logo, styles.logoFallback, box]}>
+      <Text style={styles.logoFallbackText}>{channel.name.trim().slice(0, 2).toUpperCase()}</Text>
+    </View>
+  );
+}
+
+/**
+ * Mini-liste latérale « Chaînes de la catégorie », superposée à droite sans
+ * couper l'image : ▲ / ▼ pour choisir, OK pour regarder, Retour pour fermer.
+ */
+function ChannelListPanel({
+  channels,
+  currentId,
+  categoryName,
+  isTV,
+  onSelect,
+  onClose,
+}: {
+  channels: readonly CatalogItem[];
+  currentId: string;
+  categoryName?: string;
+  isTV: boolean;
+  onSelect: (item: CatalogItem) => void;
+  onClose: () => void;
+}) {
+  const currentIndex = findItemIndex(channels, currentId);
+  return (
+    <View style={styles.channelPanel}>
+      <View style={styles.channelPanelHeader}>
+        <View style={styles.channelPanelTitles}>
+          <Text style={styles.channelPanelTitle}>Chaînes de la catégorie</Text>
+          <Text style={styles.channelPanelSubtitle} numberOfLines={1}>
+            {categoryName ? `${categoryName} · ` : ''}
+            {channels.length} chaîne{channels.length > 1 ? 's' : ''}
+          </Text>
+        </View>
+        {!isTV ? (
+          <Focusable onPress={onClose} style={styles.iconButton} accessibilityLabel="Fermer la liste des chaînes">
+            <Text style={styles.iconText}>✕</Text>
+          </Focusable>
+        ) : null}
+      </View>
+      <FlatList
+        data={channels}
+        keyExtractor={(c) => c.id}
+        getItemLayout={(_, i) => ({ length: CHANNEL_ROW_HEIGHT, offset: CHANNEL_ROW_HEIGHT * i, index: i })}
+        initialScrollIndex={Math.max(0, currentIndex - 2)}
+        {...LIST_PERFORMANCE}
+        renderItem={({ item, index }) => (
+          <ChannelPanelRow item={item} number={index + 1} active={item.id === currentId} onSelect={onSelect} />
+        )}
+      />
+      {isTV ? <Text style={styles.channelPanelHint}>▲ / ▼ choisir · OK regarder · Retour fermer</Text> : null}
+    </View>
+  );
+}
+
+const ChannelPanelRow = memo(function ChannelPanelRow({
+  item,
+  number,
+  active,
+  onSelect,
+}: {
+  item: CatalogItem;
+  number: number;
+  active: boolean;
+  onSelect: (item: CatalogItem) => void;
+}) {
+  return (
+    <Focusable
+      onPress={() => onSelect(item)}
+      hasTVPreferredFocus={active}
+      focusScale={1.02}
+      style={[styles.channelRow, active && styles.channelRowActive]}
+      accessibilityLabel={`${number}, ${item.name}${active ? ', en cours' : ''}`}
+    >
+      <Text style={styles.channelNumber}>{number}</Text>
+      <ChannelLogo channel={item} size={40} />
+      <Text style={styles.channelName} numberOfLines={1}>
+        {item.name}
+      </Text>
+      {active ? <Text style={styles.channelNow}>● En cours</Text> : null}
+    </Focusable>
+  );
+});
 
 /** Message discret (3 s) en haut de l'écran, au-dessus de l'overlay. */
 function NoticeToast({ text }: { text: string }) {
@@ -701,12 +1038,15 @@ interface GestureOptions {
   enabled: boolean;
   onSingleTap: () => void;
   onDoubleTap: (side: 'left' | 'right') => void;
+  /** Direct : glissement vertical au centre = zapping (vers le haut = chaîne suivante). */
+  onSwipeZap?: (direction: 1 | -1) => void;
   onHud: (message: string) => void;
 }
 
 /**
  * Tap = overlay ; double-tap gauche/droite = -10 s / +10 s ;
- * glissement vertical : moitié gauche = luminosité, moitié droite = volume.
+ * glissement vertical : moitié gauche = luminosité, moitié droite = volume ;
+ * en direct, glissement vertical au centre (40 % de la largeur) = zapping.
  */
 function useMobileGestures(options: GestureOptions) {
   // Les callbacks changent à chaque rendu : on lit toujours la dernière version.
@@ -716,7 +1056,7 @@ function useMobileGestures(options: GestureOptions) {
   });
 
   const state = useRef({
-    mode: null as 'volume' | 'brightness' | null,
+    mode: null as 'volume' | 'brightness' | 'zap' | null,
     startValue: 0,
     lastTapAt: 0,
     lastTapSide: 'left' as 'left' | 'right',
@@ -735,11 +1075,17 @@ function useMobileGestures(options: GestureOptions) {
       },
       onPanResponderMove: (evt, g) => {
         const s = state.current;
-        const { width, height, player, onHud } = optionsRef.current;
+        const { width, height, player, onHud, onSwipeZap } = optionsRef.current;
         if (!s.mode) {
           if (Math.abs(g.dy) < 12 || Math.abs(g.dy) < Math.abs(g.dx)) return;
-          s.mode = evt.nativeEvent.pageX - g.dx < width / 2 ? 'brightness' : 'volume';
+          const startX = evt.nativeEvent.pageX - g.dx;
+          const center = startX > width * 0.3 && startX < width * 0.7;
+          s.mode = onSwipeZap && center ? 'zap' : startX < width / 2 ? 'brightness' : 'volume';
           s.startValue = s.mode === 'volume' ? player.volume : brightnessValue;
+        }
+        if (s.mode === 'zap') {
+          if (Math.abs(g.dy) >= SWIPE_ZAP_MIN_DY) onHud(g.dy < 0 ? '▲ Chaîne suivante' : '▼ Chaîne précédente');
+          return;
         }
         const value = Math.min(1, Math.max(0, s.startValue - g.dy / (height * 0.8)));
         if (s.mode === 'volume') {
@@ -753,6 +1099,11 @@ function useMobileGestures(options: GestureOptions) {
       },
       onPanResponderRelease: (evt, g) => {
         const s = state.current;
+        if (s.mode === 'zap') {
+          s.mode = null;
+          if (Math.abs(g.dy) >= SWIPE_ZAP_MIN_DY) optionsRef.current.onSwipeZap?.(g.dy < 0 ? 1 : -1);
+          return;
+        }
         if (s.mode || Math.abs(g.dx) > 10 || Math.abs(g.dy) > 10) {
           s.mode = null;
           return;
@@ -804,6 +1155,14 @@ const styles = StyleSheet.create({
   },
   focusCenter: {
     flex: 1,
+  },
+  /** TV, direct, overlay masqué : [▲] / [◀] [centre] [▶] / [▼]. */
+  focusColumn: {
+    ...FILL,
+  },
+  focusRow: {
+    flex: 1,
+    flexDirection: 'row',
   },
   preview: {
     backgroundColor: '#000',
@@ -869,51 +1228,190 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '800',
   },
+  overlayLayer: {
+    ...FILL,
+  },
   overlay: {
     ...FILL,
     justifyContent: 'space-between',
   },
+  /** Dégradé sombre du haut : lisible sans masquer l'image. */
   topBar: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 16,
     paddingHorizontal: 32,
     paddingTop: 24,
-    paddingBottom: 32,
-    backgroundColor: 'rgba(0,0,0,0.55)',
+    paddingBottom: 56,
   },
   titleBlock: {
     flex: 1,
     gap: 4,
   },
+  badges: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 2,
+  },
+  badge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  liveBadge: {
+    backgroundColor: colors.danger,
+  },
+  badgeText: {
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
   title: {
     color: colors.text,
     fontSize: 22,
     fontWeight: '800',
+    textShadowColor: 'rgba(0,0,0,0.6)',
+    textShadowRadius: 6,
   },
   subtitle: {
-    color: colors.textMuted,
+    color: 'rgba(255,255,255,0.8)',
     fontSize: 16,
+    fontWeight: '600',
   },
+  /** Dégradé sombre du bas : progression et boutons. */
   bottomBar: {
     gap: 14,
     paddingHorizontal: 32,
-    paddingTop: 24,
+    paddingTop: 64,
     paddingBottom: 28,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-  },
-  timeline: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
   },
   hidden: {
     display: 'none',
   },
-  time: {
+  osd: {
+    position: 'absolute',
+    left: 48,
+    right: 48,
+    bottom: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderRadius: 16,
+    backgroundColor: 'rgba(8,10,18,0.82)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  osdInfo: {
+    flex: 1,
+    gap: 4,
+  },
+  osdName: {
+    color: colors.text,
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  osdNumber: {
+    color: colors.focus,
+    fontVariant: ['tabular-nums'],
+  },
+  osdMeta: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  osdHint: {
+    color: colors.textMuted,
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  logo: {
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  logoFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  logoFallbackText: {
     color: colors.text,
     fontSize: 14,
+    fontWeight: '800',
+  },
+  /** Mini-liste latérale des chaînes, à droite, l'image reste visible à gauche. */
+  channelPanel: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    width: 380,
+    maxWidth: '60%',
+    paddingTop: 20,
+    paddingBottom: 12,
+    backgroundColor: 'rgba(8,10,18,0.84)',
+    borderLeftWidth: 1,
+    borderLeftColor: 'rgba(255,255,255,0.1)',
+  },
+  channelPanelHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+  },
+  channelPanelTitles: {
+    flex: 1,
+    gap: 2,
+  },
+  channelPanelTitle: {
+    color: colors.text,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  channelPanelSubtitle: {
+    color: colors.textMuted,
+    fontSize: 13,
+  },
+  channelPanelHint: {
+    color: colors.textMuted,
+    fontSize: 12,
+    textAlign: 'center',
+    paddingTop: 8,
+  },
+  channelRow: {
+    height: CHANNEL_ROW_HEIGHT - 6,
+    marginVertical: 3,
+    marginHorizontal: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+  },
+  channelRowActive: {
+    backgroundColor: 'rgba(79,70,229,0.45)',
+  },
+  channelNumber: {
+    width: 32,
+    color: colors.textMuted,
+    fontSize: 13,
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+  },
+  channelName: {
+    flex: 1,
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  channelNow: {
+    color: colors.danger,
+    fontSize: 11,
+    fontWeight: '800',
   },
   controls: {
     flexDirection: 'row',

@@ -39,6 +39,7 @@ import { colors } from '@/theme';
 import type { CatalogItem } from '@/types/models';
 import { formatDuration } from '@/utils/mediaTitle';
 import { goBack, openPlayer, type PlayerParams } from '@/utils/navigation';
+import { runAfterTransition } from '@/utils/afterTransition';
 
 type Params = {
   playlistId: string;
@@ -128,11 +129,15 @@ export default function SeriesDetailScreen() {
   useEffect(() => {
     if (!tmdbId || !selectedSeason || enrichedSeasons[selectedSeason.number]) return;
     let active = true;
-    void enrichSeason(tmdbId, selectedSeason).then(
-      (s) => active && setEnrichedSeasons((prev) => ({ ...prev, [s.number]: s })),
-    );
+    // Enrichissement secondaire : après l'animation d'ouverture de la fiche.
+    const cancel = runAfterTransition(() => {
+      void enrichSeason(tmdbId, selectedSeason).then(
+        (s) => active && setEnrichedSeasons((prev) => ({ ...prev, [s.number]: s })),
+      );
+    });
     return () => {
       active = false;
+      cancel();
     };
   }, [tmdbId, selectedSeason, enrichedSeasons]);
 

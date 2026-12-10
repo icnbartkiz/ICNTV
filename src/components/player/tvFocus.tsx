@@ -17,26 +17,29 @@ export function requestFocus(ref: FocusTargetRef) {
 /** Délai max entre la perte de focus de la cible et l'arrivée sur une sentinelle (appui ◀ / ▶). */
 const FROM_TARGET_MS = 300;
 
+export type FocusDirection = 'up' | 'down' | 'left' | 'right';
+
 /**
- * Focus TV à 3 zones : `[sentinelle ◀] [cible] [sentinelle ▶]`. Appuyer sur ◀ / ▶
- * depuis la cible y déplace le focus natif ; la sentinelle déclenche aussitôt le
- * saut puis rend le focus à la cible. Fonctionne même avec les télécommandes dont
- * les touches n'arrivent pas jusqu'à `useTVEventHandler`.
+ * Focus TV par sentinelles : `[sentinelle ◀] [cible] [sentinelle ▶]` (et ▲ / ▼
+ * au-dessus / en dessous si besoin). Appuyer sur une flèche depuis la cible y
+ * déplace le focus natif ; la sentinelle déclenche aussitôt l'action puis rend le
+ * focus à la cible. Fonctionne même avec les télécommandes dont les touches
+ * n'arrivent pas jusqu'à `useTVEventHandler`.
  *
- * Une sentinelle atteinte autrement (▲ depuis un bouton du bas) ne saute pas :
- * elle rend seulement le focus à la cible.
+ * Une sentinelle atteinte autrement (▲ depuis un bouton du bas) ne déclenche
+ * rien : elle rend seulement le focus à la cible.
  */
-export function useFocusSentinels(targetRef: FocusTargetRef, onSeek: (dir: 1 | -1) => void) {
+export function useDirectionalSentinels(targetRef: FocusTargetRef, onMove: (direction: FocusDirection) => void) {
   const lastTargetBlur = useRef(0);
-  const onSeekRef = useRef(onSeek);
+  const onMoveRef = useRef(onMove);
   useEffect(() => {
-    onSeekRef.current = onSeek;
+    onMoveRef.current = onMove;
   });
 
   // Appelé uniquement depuis `onFocus` d'une sentinelle (jamais au rendu).
-  const sentinelFocus = (dir: 1 | -1) => {
+  const sentinelFocus = (direction: FocusDirection) => {
     const fromTarget = Date.now() - lastTargetBlur.current < FROM_TARGET_MS;
-    if (fromTarget) onSeekRef.current(dir);
+    if (fromTarget) onMoveRef.current(direction);
     // Focus rendu après la fin de la transition de focus en cours.
     setTimeout(() => requestFocus(targetRef), 0);
   };
@@ -46,20 +49,41 @@ export function useFocusSentinels(targetRef: FocusTargetRef, onSeek: (dir: 1 | -
     onTargetBlur: () => {
       lastTargetBlur.current = Date.now();
     },
-    onLeftFocus: () => sentinelFocus(-1),
-    onRightFocus: () => sentinelFocus(1),
+    onUpFocus: () => sentinelFocus('up'),
+    onDownFocus: () => sentinelFocus('down'),
+    onLeftFocus: () => sentinelFocus('left'),
+    onRightFocus: () => sentinelFocus('right'),
   };
 }
 
-/** Sentinelle invisible mais focusable (taille non nulle, sinon Android l'ignore). */
-export function FocusSentinel({ onFocus, style }: { onFocus: () => void; style?: StyleProp<ViewStyle> }) {
+/** Focus TV à 3 zones `[◀] [cible] [▶]` pour le seek : ◀ = -1, ▶ = 1. */
+export function useFocusSentinels(targetRef: FocusTargetRef, onSeek: (dir: 1 | -1) => void) {
+  return useDirectionalSentinels(targetRef, (direction) => {
+    if (direction === 'left') onSeek(-1);
+    else if (direction === 'right') onSeek(1);
+  });
+}
+
+/**
+ * Sentinelle invisible mais focusable (taille non nulle, sinon Android l'ignore).
+ * `horizontal` : bande de 8 px en hauteur sur toute la largeur (sentinelles ▲ / ▼).
+ */
+export function FocusSentinel({
+  onFocus,
+  horizontal,
+  style,
+}: {
+  onFocus: () => void;
+  horizontal?: boolean;
+  style?: StyleProp<ViewStyle>;
+}) {
   return (
     <Pressable
       focusable
       onFocus={onFocus}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      style={[styles.sentinel, style]}
+      style={[horizontal ? styles.sentinelHorizontal : styles.sentinel, style]}
     />
   );
 }
@@ -67,6 +91,11 @@ export function FocusSentinel({ onFocus, style }: { onFocus: () => void; style?:
 const styles = StyleSheet.create({
   sentinel: {
     width: 8,
+    alignSelf: 'stretch',
+    backgroundColor: 'transparent',
+  },
+  sentinelHorizontal: {
+    height: 8,
     alignSelf: 'stretch',
     backgroundColor: 'transparent',
   },

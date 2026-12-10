@@ -28,6 +28,7 @@ import { openDetail } from '@/utils/discoveryNavigation';
 import { formatDate } from '@/utils/format';
 import { parseYear } from '@/utils/mediaTitle';
 import { goBack } from '@/utils/navigation';
+import { runAfterTransition } from '@/utils/afterTransition';
 
 /** `playlistId` : playlist d'origine (mise en avant), ou `all` depuis la recherche globale. */
 type Params = { playlistId: string; name: string; tmdbId?: string; photo?: string };
@@ -74,7 +75,7 @@ export default function ActorDetailScreen() {
 
   useEffect(() => {
     let active = true;
-    (async () => {
+    const load = async () => {
       // Catalogue autorisé du profil : toutes ses playlists, catégories verrouillées exclues.
       const [catalog, tmdbEnabled] = await Promise.all([loadDiscoveryCatalog(profile.id), hasTmdbKey()]);
 
@@ -119,9 +120,14 @@ export default function ActorDetailScreen() {
           tmdbError,
         });
       }
-    })().catch((e: unknown) => active && setError(e instanceof Error ? e.message : 'Erreur'));
+    };
+    // Croisement catalogue complet + TMDB (calcul lourd) : lancé après l'animation d'ouverture.
+    const cancel = runAfterTransition(() => {
+      load().catch((e: unknown) => active && setError(e instanceof Error ? e.message : 'Erreur'));
+    });
     return () => {
       active = false;
+      cancel();
     };
   }, [profile.id, p.playlistId, p.name, p.tmdbId]);
 

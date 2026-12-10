@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useEventListener } from 'expo';
@@ -6,7 +6,7 @@ import { useEventListener } from 'expo';
 import { Button } from '@/components/Button';
 import { CastDeviceModal } from '@/components/cast/CastDeviceModal';
 import { ErrorView, LoadingView } from '@/components/StateViews';
-import { VideoPlayer } from '@/components/VideoPlayer';
+import { VideoPlayer, type LiveChannelNav } from '@/components/VideoPlayer';
 import { useActiveProfile } from '@/context/ProfileContext';
 import { useNowNext } from '@/hooks/useEpg';
 import { useMediaGate } from '@/hooks/useMediaGate';
@@ -19,6 +19,7 @@ import { findCurrent } from '@/services/epg/epgService';
 import { applyLiveFormat, canUseExternalPlayer, openInExternalPlayer } from '@/services/playback';
 import { useDeviceSettings } from '@/storage/deviceSettings';
 import { addToHistory } from '@/storage/libraryRepository';
+import { findItem } from '@/store/catalogStore';
 import {
   getProgress,
   progressKey,
@@ -30,6 +31,7 @@ import { colors } from '@/theme';
 import type { CatalogItem } from '@/types/models';
 import type { PlayerParams } from '@/utils/navigation';
 import { goBack } from '@/utils/navigation';
+import { runAfterTransition } from '@/utils/afterTransition';
 
 type Params = { [K in keyof PlayerParams]: string };
 
@@ -123,7 +125,8 @@ export default function PlayerScreen() {
   const external = settings.player === 'external' && canUseExternalPlayer && !forceInternal;
   const [externalError, setExternalError] = useState<string | null>(null);
 
-  const current = items?.find((i) => i.id === currentId) ?? null;
+  // Index `itemsById` de la catégorie : chaîne en cours en O(1), même avec des milliers de chaînes.
+  const current = findItem(items, currentId);
   const streamUrl =
     current?.streamUrl && isLive ? applyLiveFormat(current.streamUrl, settings.liveFormat) : current?.streamUrl;
   const { player, reload, notice } = useStreamPlayer(external ? undefined : streamUrl, current?.name, startAt, {
@@ -171,25 +174,28 @@ export default function PlayerScreen() {
   }, [external, streamUrl]);
   const epg = useNowNext(isLive ? playlist : null, current);
 
-  // Historique : la chaîne ou le film lu ; pour un épisode, la série parente.
+  // Historique (local + synchro Supabase) : la chaîne ou le film lu ; pour un épisode, la série
+  // parente. Différé après l'ouverture du lecteur, et annulé si l'on zappe aussitôt.
   useEffect(() => {
     if (!current) return;
-    if (kind === 'episode' && params.seriesId) {
-      void addToHistory(
-        profile.id,
-        params.playlistId,
-        {
-          id: params.seriesId,
-          name: params.seriesTitle ?? current.name,
-          kind: 'series',
-          categoryId: params.categoryId ?? '',
-          logo: params.logo,
-        },
-        category?.name,
-      );
-    } else {
-      void addToHistory(profile.id, params.playlistId, current, category?.name);
-    }
+    return runAfterTransition(() => {
+      if (kind === 'episode' && params.seriesId) {
+        void addToHistory(
+          profile.id,
+          params.playlistId,
+          {
+            id: params.seriesId,
+            name: params.seriesTitle ?? current.name,
+            kind: 'series',
+            categoryId: params.categoryId ?? '',
+            logo: params.logo,
+          },
+          category?.name,
+        );
+      } else {
+        void addToHistory(profile.id, params.playlistId, current, category?.name);
+      }
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current]);
 
@@ -228,11 +234,19 @@ export default function PlayerScreen() {
     };
   }, [key, profile.id]);
 
-  const zap = (direction: 1 | -1) => {
-    if (!items || items.length === 0) return;
-    const index = items.findIndex((i) => i.id === currentId);
-    setCurrentId(items[(index + direction + items.length) % items.length].id);
-  };
+  // Direct : zapping (flèches, boutons, glissement) et mini-liste des chaînes de la catégorie.
+  const channelNav = useMemo<LiveChannelNav | undefined>(
+    () =>
+      isLive && items && currentId
+        ? { channels: items, currentId, categoryName: category?.name, onSelect: (item) => setCurrentId(item.id) }
+        : undefined,
+    [isLive, items, currentId, category?.name],
+  );
+  const episodeLabel =
+    kind === 'episode' && params.season && params.episode
+      ? `S${params.season.padStart(2, '0')}E${params.episode.padStart(2, '0')}`
+      : undefined;
+  const subtitle = [params.seriesTitle, episodeLabel].filter(Boolean).join(' · ') || undefined;
 
   const failure = error ?? gate.error;
 
@@ -261,11 +275,12 @@ export default function PlayerScreen() {
         <VideoPlayer
           player={player}
           title={current.name}
+          subtitle={isLive ? category?.name : subtitle}
           programme={isLive ? findCurrent(epg.programmes, now) : undefined}
           isLive={isLive}
           fullscreen
           onExitFullscreen={() => goBack()}
-          onZap={isLive ? zap : undefined}
+          channelNav={channelNav}
           onRetry={reload}
           onOpenExternal={canUseExternalPlayer ? () => void launchExternal() : undefined}
           onCast={() => setCastOpen(true)}

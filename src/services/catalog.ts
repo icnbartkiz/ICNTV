@@ -6,6 +6,7 @@ import { fetchAndParseM3U, type M3UParseResult } from './m3uParser';
 import { cleanDisplayName, createXtreamClient, xtreamStreamName, type XtreamClient } from './xtreamApi';
 import { NetworkError } from './http';
 import { playlistSecretStore } from '@/storage/secureStore';
+import { getM3UCategoryEntries, getM3UIndex } from '@/store/catalogStore';
 import type { CatalogItem, Category, ContentKind, LibraryItem, Playlist } from '@/types/models';
 
 const m3uCache = new Map<string, Promise<M3UParseResult>>();
@@ -25,6 +26,7 @@ function remember<T>(cache: Map<string, Promise<T>>, key: string, load: () => Pr
 
 /** Injecte un résultat déjà parsé (ex. juste après l'ajout de la playlist). */
 export function primeM3UCache(playlistId: string, result: M3UParseResult) {
+  getM3UIndex(result);
   m3uCache.set(playlistId, Promise.resolve(result));
 }
 
@@ -54,23 +56,24 @@ export function loadM3U(playlist: Playlist): Promise<M3UParseResult> {
   return remember(m3uCache, playlist.id, async () => {
     const secret = await playlistSecretStore.get(playlist.id);
     if (secret?.type !== 'm3u') throw new NetworkError('auth', 'URL M3U introuvable.');
-    return fetchAndParseM3U(secret.url);
+    const result = await fetchAndParseM3U(secret.url);
+    // Index par type / catégorie calculé dès le chargement : catégories et zapping en O(1).
+    getM3UIndex(result);
+    return result;
   });
 }
 
 /** Types de contenu disponibles pour la playlist. */
 export async function getAvailableKinds(playlist: Playlist): Promise<ContentKind[]> {
   if (playlist.type === 'xtream') return ['live', 'vod', 'series'];
-  const { entries } = await loadM3U(playlist);
-  const kinds = new Set(entries.map((e) => e.kind));
+  const { kinds } = getM3UIndex(await loadM3U(playlist));
   return (['live', 'vod', 'series'] as const).filter((k) => kinds.has(k));
 }
 
 export async function getCategories(playlist: Playlist, kind: ContentKind): Promise<Category[]> {
   if (playlist.type === 'm3u') {
-    const { entries, groups } = await loadM3U(playlist);
-    const groupsOfKind = new Set(entries.filter((e) => e.kind === kind).map((e) => e.group));
-    return groups.filter((g) => groupsOfKind.has(g)).map((g) => ({ id: g, name: g, kind }));
+    // Index précalculé au chargement de la playlist : aucun parcours de toutes les entrées.
+    return getM3UIndex(await loadM3U(playlist)).categoriesByKind[kind].map((g) => ({ id: g, name: g, kind }));
   }
 
   return remember(xtreamCategoryCache, `${playlist.id}:${kind}`, async () => {
@@ -91,18 +94,15 @@ export async function getCategories(playlist: Playlist, kind: ContentKind): Prom
 
 async function loadCategoryItems(playlist: Playlist, category: Category): Promise<CatalogItem[]> {
   if (playlist.type === 'm3u') {
-    const { entries } = await loadM3U(playlist);
-    return entries
-      .filter((e) => e.kind === category.kind && e.group === category.id)
-      .map((e) => ({
-        id: e.id,
-        name: e.name,
-        kind: e.kind,
-        categoryId: e.group,
-        logo: e.logo,
-        streamUrl: e.url,
-        epgId: e.tvgId,
-      }));
+    return getM3UCategoryEntries(await loadM3U(playlist), category.kind, category.id).map((e) => ({
+      id: e.id,
+      name: e.name,
+      kind: e.kind,
+      categoryId: e.group,
+      logo: e.logo,
+      streamUrl: e.url,
+      epgId: e.tvgId,
+    }));
   }
 
   const client = await getXtreamClient(playlist);

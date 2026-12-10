@@ -15,6 +15,8 @@ import { colors } from '@/theme';
  * Le choix repose uniquement sur `Platform.isTV` : une rotation ou un grand
  * écran ne fait jamais disparaître la barre du téléphone.
  * Les onglets restent montés : défilement et focus sont conservés.
+ * `lazy` : un onglet n'est monté qu'à sa première visite. `freezeOnBlur` : un
+ * onglet quitté est gelé (aucun rendu ni effet) tant qu'il n'est pas à l'écran.
  */
 export default function TabsLayout() {
   const isTV = Platform.isTV;
@@ -40,6 +42,8 @@ export default function TabsLayout() {
         headerTitleStyle: { fontWeight: '800' },
         headerShadowVisible: false,
         sceneStyle: { backgroundColor: colors.background },
+        lazy: true,
+        freezeOnBlur: true,
       }}
     >
       <Tabs.Screen name="home" options={{ title: 'À la une', headerShown: false }} />

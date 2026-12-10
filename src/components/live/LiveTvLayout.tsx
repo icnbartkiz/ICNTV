@@ -6,7 +6,7 @@ import { useCategoryLockMenu } from '@/components/CategoryLockMenu';
 import { Focusable } from '@/components/Focusable';
 import { EmptyView, ErrorView, LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
-import { VideoPlayer } from '@/components/VideoPlayer';
+import { VideoPlayer, type LiveChannelNav } from '@/components/VideoPlayer';
 import { EpgDetails } from '@/components/epg/EpgViews';
 import { useActiveProfile } from '@/context/ProfileContext';
 import { useSchedule } from '@/hooks/useEpg';
@@ -156,14 +156,20 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
     [profile.id, playlist.id, selected?.name],
   );
 
-  const zap = (direction: 1 | -1) => {
-    if (!preview || visibleChannels.length === 0) return;
-    const index = visibleChannels.findIndex((c) => c.id === preview.id);
-    const next = visibleChannels[(index + direction + visibleChannels.length) % visibleChannels.length];
-    // Zapping dans la catégorie déjà déverrouillée : pas de nouvelle vérification.
-    setPreview(next);
-    void addToHistory(profile.id, playlist.id, next, selected?.name);
-  };
+  // Zapping plein écran (flèches, boutons, glissement, mini-liste) dans la catégorie déjà
+  // déverrouillée : pas de nouvelle vérification. Voisines trouvées en O(1) par le lecteur.
+  const channelNav: LiveChannelNav | undefined =
+    preview && visibleChannels.length > 0
+      ? {
+          channels: visibleChannels,
+          currentId: preview.id,
+          categoryName: selected?.name,
+          onSelect: (next) => {
+            setPreview(next);
+            void addToHistory(profile.id, playlist.id, next, selected?.name);
+          },
+        }
+      : undefined;
 
   const categoryRows: Category[] = useMemo(
     () => [{ id: FAVORITES_ID, kind: 'live', name: '⭐ Favoris' }, ...(categories ?? [])],
@@ -278,7 +284,7 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
               fullscreen={fullscreen}
               onRequestFullscreen={() => setFullscreen(true)}
               onExitFullscreen={() => setFullscreen(false)}
-              onZap={zap}
+              channelNav={channelNav}
               onRetry={reload}
               onOpenExternal={canUseExternalPlayer ? () => void openExternal(preview) : undefined}
               notice={notice}

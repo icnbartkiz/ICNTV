@@ -35,6 +35,9 @@ const TV_DEBOUNCE_MS = 150;
 /** TV : la barre a perdu le focus (passage par une sentinelle) ; s'il ne revient pas, la rafale est appliquée. */
 const TV_BLUR_GRACE_MS = 350;
 const BUBBLE_WIDTH = 210;
+/** Curseur : diamètre au repos / avec le focus TV ou pendant le glissement. */
+const THUMB = 12;
+const THUMB_ACTIVE = 18;
 
 /** Saut cumulé lisible : `+15s`, `-30s`, `+2 min 15s`. */
 export function formatSeekDelta(seconds: number): string {
@@ -397,13 +400,8 @@ function TvSeekBar({
             buffered={bufferedPosition}
             width={width}
             active={focused}
-            bubble={
-              seeker.target !== null
-                ? `${formatSeekDelta(seeker.delta)} → ${formatTimecode(seeker.target)}`
-                : focused
-                  ? formatTimecode(position)
-                  : null
-            }
+            // Infobulle au-dessus du curseur pendant le seek uniquement (minutage cible).
+            bubble={seeker.target !== null ? `${formatSeekDelta(seeker.delta)} → ${formatTimecode(seeker.target)}` : null}
           />
         </View>
       </Focusable>
@@ -463,25 +461,29 @@ function Track({
   const ratio = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
   const bufferedRatio = duration > 0 ? Math.min(1, Math.max(0, buffered / duration)) : 0;
   const x = ratio * width;
+  const thumb = active ? THUMB_ACTIVE : THUMB;
   return (
     <View style={styles.trackBox} pointerEvents="none">
       {bubble ? (
-        <View
-          style={[
-            styles.bubble,
-            {
-              left: Math.min(Math.max(0, x - BUBBLE_WIDTH / 2), Math.max(0, width - BUBBLE_WIDTH)),
-            },
-          ]}
-        >
-          <Text style={styles.bubbleText}>{bubble}</Text>
-        </View>
+        <>
+          <View
+            style={[
+              styles.bubble,
+              {
+                left: Math.min(Math.max(0, x - BUBBLE_WIDTH / 2), Math.max(0, width - BUBBLE_WIDTH)),
+              },
+            ]}
+          >
+            <Text style={styles.bubbleText}>{bubble}</Text>
+          </View>
+          <View style={[styles.bubbleArrow, { left: x - 5 }]} />
+        </>
       ) : null}
       <View style={[styles.track, active && styles.trackActive]}>
         <View style={[styles.buffered, { width: `${bufferedRatio * 100}%` }]} />
         <View style={[styles.fill, { width: `${ratio * 100}%` }]} />
       </View>
-      <View style={[styles.thumb, active && styles.thumbActive, { left: x - (active ? 9 : 6) }]} />
+      <View style={[styles.thumb, active && styles.thumbActive, { left: x - thumb / 2 }]} />
     </View>
   );
 }
@@ -510,19 +512,21 @@ const styles = StyleSheet.create({
     elevation: 0,
   },
   tvInner: {
-    height: 18,
+    height: 22,
     justifyContent: 'center',
   },
   trackBox: {
-    height: 18,
+    height: 22,
     justifyContent: 'center',
   },
+  /** Piste semi-transparente : 4 px au repos… */
   track: {
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: 'rgba(255,255,255,0.2)',
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.22)',
     overflow: 'hidden',
   },
+  /** … 8 px avec le focus TV ou pendant le glissement. */
   trackActive: {
     height: 8,
     borderRadius: 4,
@@ -532,35 +536,54 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     left: 0,
-    backgroundColor: 'rgba(255,255,255,0.25)',
+    backgroundColor: 'rgba(255,255,255,0.35)',
   },
   fill: {
     height: '100%',
+    borderRadius: 4,
     backgroundColor: colors.focus,
   },
   thumb: {
     position: 'absolute',
-    top: 3,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
+    top: (22 - THUMB) / 2,
+    width: THUMB,
+    height: THUMB,
+    borderRadius: THUMB / 2,
     backgroundColor: colors.text,
+    shadowColor: '#000',
+    shadowOpacity: 0.5,
+    shadowRadius: 3,
+    elevation: 3,
   },
   thumbActive: {
-    top: 0,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+    top: (22 - THUMB_ACTIVE) / 2,
+    width: THUMB_ACTIVE,
+    height: THUMB_ACTIVE,
+    borderRadius: THUMB_ACTIVE / 2,
+    borderWidth: 3,
+    borderColor: colors.focus,
   },
   bubble: {
     position: 'absolute',
-    bottom: 22,
+    bottom: 28,
     width: BUBBLE_WIDTH,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: 8,
     alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.85)',
+    backgroundColor: 'rgba(10,12,20,0.92)',
     borderWidth: 1,
+    borderColor: colors.focus,
+  },
+  /** Pointe de l'infobulle, à l'aplomb du curseur. */
+  bubbleArrow: {
+    position: 'absolute',
+    bottom: 24,
+    width: 10,
+    height: 10,
+    transform: [{ rotate: '45deg' }],
+    backgroundColor: 'rgba(10,12,20,0.92)',
+    borderRightWidth: 1,
+    borderBottomWidth: 1,
     borderColor: colors.focus,
   },
   bubbleText: {
