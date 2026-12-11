@@ -35,11 +35,16 @@ const TV_DEBOUNCE_MS = 150;
 /** TV : la barre a perdu le focus (passage par une sentinelle) ; s'il ne revient pas, la rafale est appliquée. */
 const TV_BLUR_GRACE_MS = 350;
 const BUBBLE_WIDTH = 210;
-/** Curseur : diamètre au repos / avec le focus TV ou pendant le glissement. */
-const THUMB = 12;
-const THUMB_ACTIVE = 18;
-/** Hauteur de la zone de piste (le curseur actif y tient entièrement). */
-const TRACK_BOX = 22;
+/** Curseur circulaire (diamètre fixe, bien visible sur TV / projecteur). */
+const THUMB = 18;
+/** Hauteur de la zone de piste (le curseur et son anneau y tiennent entièrement). */
+const TRACK_BOX = 24;
+/** Piste : 6 px au repos, 10 px avec le focus TV ou pendant le glissement. */
+const TRACK_HEIGHT = 6;
+const TRACK_HEIGHT_ACTIVE = 10;
+const ACCENT = '#8B5CF6';
+const ACCENT_ACTIVE = '#A78BFA';
+const FOCUS_RING = '#FACC15';
 
 /** Saut cumulé lisible : `+15s`, `-30s`, `+2 min 15s`. */
 export function formatSeekDelta(seconds: number): string {
@@ -67,6 +72,8 @@ export interface SeekBarProps {
   /** Glisser / saut au D-Pad en cours : l'overlay ne doit pas se masquer. */
   onScrubbingChange: (active: boolean) => void;
   onActivity: () => void;
+  /** TV : OK sur la barre sans saut en attente = Lecture / Pause. */
+  onTogglePlay?: () => void;
 }
 
 /**
@@ -137,7 +144,7 @@ function TouchSeekBar({
       const w = barWidthRef.current;
       const d = durationRef.current;
       if (w <= 0 || d <= 0) return currentTimeRef.current;
-      return Math.min(1, Math.max(0, x / w)) * d;
+      return ratioAt(x, w) * d;
     };
     const finish = (x: number | null) => {
       if (!isScrubbingRef.current) return;
@@ -322,18 +329,33 @@ function TvSeekBar({
   hasTVPreferredFocus,
   onScrubbingChange,
   onActivity,
+  onTogglePlay,
 }: SeekBarProps) {
   const [timelineFocused, setTimelineFocused] = useState(false);
   const [width, setWidth] = useState(0);
   const focusedRef = useRef(false);
   const seeker = useTvSeekAccumulator(player, duration, currentTime, onScrubbingChange);
 
+  /**
+   * OK sur la barre : applique la rafale de saut en attente, sinon Lecture / Pause immédiate.
+   * Reçu par `useTVEventHandler` ET `onPress` : un seul effet par appui.
+   */
+  const okAt = useRef(0);
+  const okPress = () => {
+    const now = Date.now();
+    if (now - okAt.current < 700) return;
+    okAt.current = now;
+    if (seeker.target !== null) seeker.flush();
+    else onTogglePlay?.();
+    onActivity();
+  };
+
   // Barre focalisée : ◀ / ▶ (et ⏪ / ⏩) déplacent la lecture au lieu du focus ; ▼ rejoint les boutons.
   useTVEventHandler((event) => {
     if (!focusedRef.current || Number(event.eventKeyAction) === 1) return;
     switch (event.eventType) {
       case 'select':
-        seeker.flush();
+        okPress();
         return;
       case 'right':
       case 'fastForward':
@@ -390,7 +412,7 @@ function TvSeekBar({
             seeker.flush();
           }, TV_BLUR_GRACE_MS);
         }}
-        onPress={() => seeker.flush()}
+        onPress={okPress}
         accessibilityRole="adjustable"
         accessibilityLabel="Barre de progression"
         accessibilityHint="Gauche ou droite pour reculer ou avancer, appuis répétés pour accélérer"
@@ -462,10 +484,10 @@ function Track({
 }) {
   const ratio = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
   const bufferedRatio = duration > 0 ? Math.min(1, Math.max(0, buffered / duration)) : 0;
-  const thumb = active ? THUMB_ACTIVE : THUMB;
-  // Curseur borné à la piste : il ne déborde jamais du cadre de focus TV.
-  const thumbLeft = Math.min(Math.max(0, ratio * width - thumb / 2), Math.max(0, width - thumb));
-  const x = thumbLeft + thumb / 2;
+  // La piste est en retrait d'un demi-curseur de chaque côté : le centre du curseur tombe
+  // exactement sur le pourcentage d'avancement, sans jamais déborder du cadre de focus.
+  const trackWidth = Math.max(0, width - THUMB);
+  const x = THUMB / 2 + ratio * trackWidth;
   return (
     <View style={styles.trackBox} pointerEvents="none">
       {bubble ? (
@@ -485,35 +507,44 @@ function Track({
       ) : null}
       <View style={[styles.track, active && styles.trackActive]}>
         <View style={[styles.buffered, { width: `${bufferedRatio * 100}%` }]} />
-        <View style={[styles.fill, { width: `${ratio * 100}%` }]} />
+        <View style={[styles.fill, active && styles.fillActive, { width: `${ratio * 100}%` }]} />
       </View>
-      <View style={[styles.thumb, active && styles.thumbActive, { left: thumbLeft, transform: [{ translateY: -thumb / 2 }] }]} />
+      <View style={[styles.thumb, active && styles.thumbActive, { left: x - THUMB / 2 }]} />
     </View>
   );
+}
+
+/** Abscisse (dans la zone mesurée) → fraction 0..1 de la piste, retrait du curseur compris. */
+function ratioAt(x: number, width: number): number {
+  const trackWidth = width - THUMB;
+  if (trackWidth <= 0) return 0;
+  return Math.min(1, Math.max(0, (x - THUMB / 2) / trackWidth));
 }
 
 const styles = StyleSheet.create({
   /** Zone tactile haute (36 px + marge) autour d'une piste fine : facile à attraper au doigt. */
   touchArea: {
     flex: 1,
+    alignSelf: 'stretch',
     height: 36,
     justifyContent: 'center',
   },
+  /** Toute la largeur disponible : sans largeur explicite la barre s'écrasait au centre (TV). */
   tvGuide: {
     flex: 1,
+    width: '100%',
+    alignSelf: 'stretch',
     flexDirection: 'row',
     alignItems: 'center',
   },
-  /**
-   * Cadre de focus TV : il épouse exactement la piste (aucun padding horizontal, même
-   * rayon que `trackBox`), le contour jaune n'est donc plus décalé par rapport à la barre.
-   */
+  /** Cadre de focus TV : il épouse la zone de piste (même rayon, aucun padding horizontal). */
   tvArea: {
     flex: 1,
-    alignSelf: 'center',
-    borderRadius: TRACK_BOX / 2,
+    alignSelf: 'stretch',
+    justifyContent: 'center',
+    borderRadius: TRACK_BOX / 2 + 2,
     paddingHorizontal: 0,
-    paddingVertical: 0,
+    paddingVertical: 2,
   },
   tvAreaFocused: {
     backgroundColor: 'rgba(255,255,255,0.08)',
@@ -521,25 +552,28 @@ const styles = StyleSheet.create({
     elevation: 0,
   },
   tvInner: {
+    width: '100%',
+    alignSelf: 'stretch',
     height: TRACK_BOX,
     justifyContent: 'center',
-    borderRadius: TRACK_BOX / 2,
   },
   trackBox: {
+    width: '100%',
+    alignSelf: 'stretch',
     height: TRACK_BOX,
     justifyContent: 'center',
+    paddingHorizontal: THUMB / 2,
   },
-  /** Piste semi-transparente : 4 px au repos… */
+  /** Piste de fond : 6 px au repos… */
   track: {
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.22)',
+    height: TRACK_HEIGHT,
+    borderRadius: 5,
+    backgroundColor: 'rgba(255,255,255,0.28)',
     overflow: 'hidden',
   },
-  /** … 8 px avec le focus TV ou pendant le glissement. */
+  /** … 10 px avec le focus TV ou pendant le glissement. */
   trackActive: {
-    height: 8,
-    borderRadius: 4,
+    height: TRACK_HEIGHT_ACTIVE,
   },
   buffered: {
     position: 'absolute',
@@ -550,28 +584,29 @@ const styles = StyleSheet.create({
   },
   fill: {
     height: '100%',
-    borderRadius: 4,
-    backgroundColor: colors.focus,
+    borderRadius: 5,
+    backgroundColor: ACCENT,
   },
-  /** Centré verticalement sur la piste : `top: 50%` + `translateY` (-moitié du diamètre). */
+  fillActive: {
+    backgroundColor: ACCENT_ACTIVE,
+  },
+  /** Curseur centré verticalement sur la piste (zone de `TRACK_BOX` px). */
   thumb: {
     position: 'absolute',
-    top: '50%',
+    top: (TRACK_BOX - THUMB) / 2,
     width: THUMB,
     height: THUMB,
     borderRadius: THUMB / 2,
-    backgroundColor: colors.text,
+    backgroundColor: '#FFFFFF',
     shadowColor: '#000',
     shadowOpacity: 0.5,
     shadowRadius: 3,
     elevation: 3,
   },
+  /** Anneau jaune quand la barre a le focus TV (ou pendant le glissement). */
   thumbActive: {
-    width: THUMB_ACTIVE,
-    height: THUMB_ACTIVE,
-    borderRadius: THUMB_ACTIVE / 2,
     borderWidth: 3,
-    borderColor: colors.focus,
+    borderColor: FOCUS_RING,
   },
   bubble: {
     position: 'absolute',

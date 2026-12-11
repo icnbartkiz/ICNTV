@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type Ref, type RefObject } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -29,7 +29,13 @@ import { LiveProgrammeBar, PlayerProgressBar } from './player/PlayerProgressBar'
 import { SeekHud, useTvSeekAccumulator } from './player/SeekBar';
 import { TracksPanel } from './player/TracksPanel';
 import { isAudioDecoderError } from './player/audioCompat';
-import { FocusSentinel, useDirectionalSentinels, useFocusSentinels, type FocusDirection } from './player/tvFocus';
+import {
+  FocusSentinel,
+  requestFocus,
+  useDirectionalSentinels,
+  useFocusSentinels,
+  type FocusDirection,
+} from './player/tvFocus';
 import { effectiveDuration, playerControls } from './player/playerControls';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { onCastCommand, onCastIncoming } from '@/services/cast/castService';
@@ -40,6 +46,10 @@ import type { CatalogItem, EpgProgramme } from '@/types/models';
 import { LIST_PERFORMANCE } from '@/utils/listPerformance';
 
 const OVERLAY_TIMEOUT_MS = 4000;
+/** Lecture relancée au bouton OK / ⏯ de la télécommande : overlay masqué après 3 s. */
+const OVERLAY_AFTER_PLAY_MS = 3000;
+/** Un seul basculement Lecture / Pause par appui (touche reçue par plusieurs écouteurs). */
+const OK_DEBOUNCE_MS = 700;
 /** Fondu d'apparition / disparition de l'overlay (thread natif). */
 const OVERLAY_FADE_MS = 180;
 /** Bandeau OSD affiché après un changement de chaîne. */
@@ -288,6 +298,8 @@ function FullscreenPlayer({
   const [scrubbing, setScrubbing] = useState(false);
   /** Bandeau OSD de la chaîne (horodatage du dernier zapping), `null` = masqué. */
   const [osd, setOsd] = useState<number | null>(null);
+  /** Overlay ouvert par OK / ⏯ : focus sur Lecture / Pause et masquage après 3 s en lecture. */
+  const [playFocus, setPlayFocus] = useState(false);
 
   useEffect(() => {
     backRef.current = () => {
@@ -309,7 +321,10 @@ function FullscreenPlayer({
     setOverlayVisible(true);
     bumpActivity();
   };
-  const hideOverlay = () => setOverlayVisible(false);
+  const hideOverlay = () => {
+    setOverlayVisible(false);
+    setPlayFocus(false);
+  };
   const flash = (message: string) => setToast(message);
 
   // Apparition / disparition en fondu (180 ms, thread natif) ; démontage à la fin du fondu de sortie.
@@ -325,12 +340,19 @@ function FullscreenPlayer({
     return () => animation.stop();
   }, [overlayOpacity, overlayVisible]);
 
-  // Masquage automatique après 4 s d'inactivité, sauf en pause, menu ouvert ou déplacement dans la barre.
+  // Masquage automatique après 4 s d'inactivité (3 s après une reprise au bouton OK), sauf en
+  // pause, menu ouvert ou déplacement dans la barre.
   useEffect(() => {
     if (!overlayVisible || picker || scrubbing || !isPlaying) return;
-    const timer = setTimeout(() => setOverlayVisible(false), OVERLAY_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => {
+        setOverlayVisible(false);
+        setPlayFocus(false);
+      },
+      playFocus ? OVERLAY_AFTER_PLAY_MS : OVERLAY_TIMEOUT_MS,
+    );
     return () => clearTimeout(timer);
-  }, [overlayVisible, picker, scrubbing, isPlaying, activity]);
+  }, [overlayVisible, picker, scrubbing, isPlaying, activity, playFocus]);
 
   useEffect(() => {
     if (!toast) return;
@@ -354,9 +376,25 @@ function FullscreenPlayer({
     };
   }, [isTV]);
 
-  const togglePlay = () => {
+  // Stable : transmis à la barre de progression mémorisée (OK sur la barre = Lecture / Pause).
+  const togglePlay = useCallback(() => {
     if (player.playing) player.pause();
     else player.play();
+  }, [player]);
+
+  /**
+   * Bouton central (OK / select) ou ⏯ de la télécommande, overlay masqué : bascule
+   * immédiate Lecture ↔ Pause, puis overlay affiché avec le focus sur Lecture / Pause
+   * (masqué après 3 s si la lecture reprend, laissé affiché en pause).
+   */
+  const okGateRef = useRef(0);
+  const toggleFromRemote = () => {
+    const now = Date.now();
+    if (now - okGateRef.current < OK_DEBOUNCE_MS) return;
+    okGateRef.current = now;
+    togglePlay();
+    setPlayFocus(true);
+    showOverlay();
   };
 
   const seek = (seconds: number) => {
@@ -425,8 +463,7 @@ function FullscreenPlayer({
       case 'playPause':
       case 'play':
       case 'pause':
-        togglePlay();
-        showOverlay();
+        toggleFromRemote();
         return;
       case 'channelUp':
       case 'next':
@@ -453,8 +490,9 @@ function FullscreenPlayer({
       bumpActivity();
       return;
     }
-    // Overlay masqué : flèches gérées par HiddenOverlaySeek (VOD) / HiddenOverlayLive (direct).
-    if (event.eventType === 'select') showOverlay();
+    // Overlay masqué : flèches gérées par HiddenOverlaySeek (VOD) / HiddenOverlayLive (direct) ;
+    // OK = Lecture / Pause immédiate.
+    if (event.eventType === 'select') toggleFromRemote();
   });
 
   const gestures = useMobileGestures({
@@ -463,7 +501,15 @@ function FullscreenPlayer({
     player,
     enabled: !isTV,
     onSingleTap: () => (overlayVisible ? hideOverlay() : showOverlay()),
-    onDoubleTap: (side) => seek(side === 'left' ? -SEEK_STEP_S : SEEK_STEP_S),
+    // Double-tap : au centre = Lecture / Pause, sur les côtés = -10 s / +10 s.
+    onDoubleTap: (side) => {
+      if (side === 'center') {
+        togglePlay();
+        showOverlay();
+        return;
+      }
+      seek(side === 'left' ? -SEEK_STEP_S : SEEK_STEP_S);
+    },
     onSwipeZap: canZap ? zap : undefined,
     onHud: flash,
   });
@@ -491,9 +537,9 @@ function FullscreenPlayer({
       {isTV ? (
         !overlayVisible && picker !== 'channels' ? (
           isLive ? (
-            <HiddenOverlayLive onKey={onLiveKey} onPress={showOverlay} />
+            <HiddenOverlayLive onKey={onLiveKey} onPress={toggleFromRemote} />
           ) : (
-            <HiddenOverlaySeek player={player} knownDuration={knownDuration} onPress={showOverlay} />
+            <HiddenOverlaySeek player={player} knownDuration={knownDuration} onPress={toggleFromRemote} />
           )
         ) : null
       ) : (
@@ -542,6 +588,7 @@ function FullscreenPlayer({
             isTV={isTV}
             picker={picker}
             ratio={ratio}
+            playFocus={isTV && playFocus}
             onActivity={bumpActivity}
             onScrubbingChange={setScrubbing}
             onTogglePlay={togglePlay}
@@ -588,6 +635,8 @@ interface OverlayProps {
   isTV: boolean;
   picker: Picker;
   ratio: AspectRatioMode;
+  /** TV : overlay ouvert par OK / ⏯, le focus va sur Lecture / Pause (pas sur la barre). */
+  playFocus: boolean;
   showCloseButton: boolean;
   knownDuration: number;
   onActivity: () => void;
@@ -631,6 +680,7 @@ function PlayerOverlay({
   isTV,
   picker,
   ratio,
+  playFocus,
   showCloseButton,
   knownDuration,
   onActivity,
@@ -654,6 +704,15 @@ function PlayerOverlay({
     onActivity();
     fn();
   };
+
+  // Overlay (ré)ouvert par OK / ⏯ : focus imposé sur Lecture / Pause, même si l'overlay
+  // était encore monté (fondu de sortie en cours) et que `hasTVPreferredFocus` ne rejoue pas.
+  const playRef = useRef<HostInstance>(null);
+  useEffect(() => {
+    if (!playFocus || picker) return;
+    const timer = setTimeout(() => requestFocus(playRef), 0);
+    return () => clearTimeout(timer);
+  }, [playFocus, picker]);
 
   const ratioOptions = (Object.keys(RATIO_LABELS) as AspectRatioMode[]).map((r) => ({
     key: r,
@@ -721,9 +780,10 @@ function PlayerOverlay({
             player={player}
             knownDuration={knownDuration}
             isTV={isTV}
-            hasTVPreferredFocus={!picker}
+            hasTVPreferredFocus={!picker && !playFocus}
             onScrubbingChange={onScrubbingChange}
             onActivity={onActivity}
+            onTogglePlay={onTogglePlay}
           />
         ) : null}
 
@@ -737,10 +797,12 @@ function PlayerOverlay({
           ) : null}
           {onZap ? <ControlButton label="⏮ Chaîne préc." onPress={act(() => onZap(-1))} /> : null}
           <ControlButton
+            ref={playRef}
             label={isPlaying ? '⏸ Pause' : '▶ Lecture'}
             onPress={act(onTogglePlay)}
-            // Avec une barre de progression, c'est elle qui reçoit le focus (◀ / ▶ = seek, ▼ = boutons).
-            hasTVPreferredFocus={!picker && !hasTimeline}
+            // Avec une barre de progression, c'est elle qui reçoit le focus (◀ / ▶ = seek, ▼ = boutons),
+            // sauf overlay ouvert par OK / ⏯ : focus sur Lecture / Pause.
+            hasTVPreferredFocus={!picker && (!hasTimeline || playFocus)}
             primary
           />
           {onZap ? <ControlButton label="Chaîne suiv. ⏭" onPress={act(() => onZap(1))} /> : null}
@@ -1042,6 +1104,7 @@ function NoticeToast({ text }: { text: string }) {
 }
 
 function ControlButton({
+  ref,
   label,
   onPress,
   disabled,
@@ -1058,9 +1121,11 @@ function ControlButton({
   primary?: boolean;
   hasTVPreferredFocus?: boolean;
   accessibilityLabel?: string;
+  ref?: Ref<HostInstance>;
 }) {
   return (
     <Focusable
+      ref={ref}
       onPress={onPress}
       disabled={disabled}
       hasTVPreferredFocus={hasTVPreferredFocus}
@@ -1080,14 +1145,14 @@ interface GestureOptions {
   player: ExpoVideoPlayer;
   enabled: boolean;
   onSingleTap: () => void;
-  onDoubleTap: (side: 'left' | 'right') => void;
+  onDoubleTap: (side: 'left' | 'center' | 'right') => void;
   /** Direct : glissement vertical au centre = zapping (vers le haut = chaîne suivante). */
   onSwipeZap?: (direction: 1 | -1) => void;
   onHud: (message: string) => void;
 }
 
 /**
- * Tap = overlay ; double-tap gauche/droite = -10 s / +10 s ;
+ * Tap = overlay ; double-tap gauche/droite = -10 s / +10 s, au centre = Lecture / Pause ;
  * glissement vertical : moitié gauche = luminosité, moitié droite = volume ;
  * en direct, glissement vertical au centre (40 % de la largeur) = zapping.
  */
@@ -1102,7 +1167,7 @@ function useMobileGestures(options: GestureOptions) {
     mode: null as 'volume' | 'brightness' | 'zap' | null,
     startValue: 0,
     lastTapAt: 0,
-    lastTapSide: 'left' as 'left' | 'right',
+    lastTapSide: 'left' as 'left' | 'center' | 'right',
     singleTapTimer: null as ReturnType<typeof setTimeout> | null,
   });
 
@@ -1152,7 +1217,9 @@ function useMobileGestures(options: GestureOptions) {
           return;
         }
         const { width, onDoubleTap } = optionsRef.current;
-        const side = evt.nativeEvent.pageX < width / 2 ? 'left' : 'right';
+        // Tiers gauche / centre / droit : le double-tap central bascule Lecture / Pause.
+        const x = evt.nativeEvent.pageX;
+        const side = x < width / 3 ? 'left' : x > (width * 2) / 3 ? 'right' : 'center';
         const now = Date.now();
         if (now - s.lastTapAt < DOUBLE_TAP_MS && side === s.lastTapSide) {
           if (s.singleTapTimer) clearTimeout(s.singleTapTimer);

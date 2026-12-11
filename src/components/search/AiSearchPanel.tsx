@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View, type TextInputInstance } from 'react-native';
 
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -7,6 +7,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Focusable } from '@/components/Focusable';
 import { LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
+import { VoiceSearchButton, type useVoiceDictation } from '@/components/search/VoiceSearchButton';
 import { CHANNEL_ROW_HEIGHT, ChannelRow } from '@/components/live/ChannelRow';
 import { nowBadge, playLiveMatch } from '@/components/live/LiveQuickSearch';
 import {
@@ -83,6 +84,10 @@ interface AiSearchPanelProps {
   profileId: string;
   sources: SearchSources | null;
   isTV: boolean;
+  /** Champ de saisie (focus impératif de la dictée vocale). */
+  inputRef?: RefObject<TextInputInstance | null>;
+  /** Dictée vocale de l'écran Recherche (bouton « 🎙️ Dictée vocale »). */
+  voice?: ReturnType<typeof useVoiceDictation>;
 }
 
 /** Diagnostic du croisement TMDB (liste exacte des œuvres d'un thème). */
@@ -127,7 +132,7 @@ function statusBanner(status: AiStatus, total: number | null, applying: boolean)
  * Tout l'état vit dans `aiSearchStore` : rien ici ne peut rebasculer l'écran
  * vers la recherche standard.
  */
-export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) {
+export function AiSearchPanel({ profileId, sources, isTV, inputRef, voice }: AiSearchPanelProps) {
   const { aiQuery: text, aiCriteria: filters, aiStatus: status, aiResults } = useAiSearchStore();
   const busy = status.phase === 'analyzing';
   const submit = (query: string) => void runAiSearch(query);
@@ -272,10 +277,15 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
     <View style={styles.root}>
       <View style={[styles.inputRow, !isTV && styles.inputColumn]}>
         <TextField
+          ref={inputRef}
           label=""
           value={text}
           onChangeText={setAiQuery}
-          onSubmitEditing={(e) => submit(e.nativeEvent.text ?? text)}
+          onSubmitEditing={(e) => {
+            voice?.disarm();
+            submit(e.nativeEvent.text ?? text);
+          }}
+          onEndEditing={(e) => voice?.onEndEditing(e.nativeEvent.text ?? text)}
           submitBehavior="blurAndSubmit"
           placeholder="✨ Décrivez ce que vous voulez regarder…"
           returnKeyType="search"
@@ -286,9 +296,10 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
           containerStyle={isTV ? styles.inputFlex : undefined}
           accessibilityLabel="Recherche IA en langage naturel. Dictée vocale possible avec le micro du clavier ou de la télécommande."
         />
+        {voice ? <VoiceSearchButton listening={voice.listening} onPress={voice.start} /> : null}
         <LaunchButton isTV={isTV} busy={busy} onPress={() => submit(text)} />
       </View>
-      <Text style={styles.micHint}>🎤 Dictée vocale : touche micro de la télécommande ou du clavier.</Text>
+      <Text style={styles.micHint}>🎙️ Dictée vocale : bouton ci-dessus ou touche micro de la télécommande.</Text>
 
       {banner ? (
         <View

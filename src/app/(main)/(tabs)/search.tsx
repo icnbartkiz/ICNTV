@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ScrollView, StyleSheet, Text, View, type TextInputInstance } from 'react-native';
+import { router, useFocusEffect, useIsFocused, useLocalSearchParams } from 'expo-router';
 
 import { Screen, TAB_EDGES } from '@/components/Screen';
 import { SegmentedTabs } from '@/components/SegmentedTabs';
@@ -8,10 +8,12 @@ import { LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
 import { AiSearchPanel } from '@/components/search/AiSearchPanel';
+import { useVoiceDictation, VoiceSearchButton } from '@/components/search/VoiceSearchButton';
 import { FilterChipRow, LANGUAGE_OPTIONS, type ChipOption } from '@/components/search/FilterChipRow';
 import { Focusable } from '@/components/Focusable';
 import { KeyboardSafeContainer } from '@/components/ui/KeyboardSafeContainer';
-import { runAiSearch, setSearchMode, useAiSearchStore, type SearchMode } from '@/services/ai/aiSearchStore';
+import { runAiSearch, setAiQuery, setSearchMode, useAiSearchStore, type SearchMode } from '@/services/ai/aiSearchStore';
+import { useVoiceKey } from '@/services/voiceSearch';
 import { PeopleRow } from '@/components/search/PeopleRow';
 import { useActiveProfile } from '@/context/ProfileContext';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
@@ -66,6 +68,16 @@ export default function SearchScreen() {
     if (params.q?.trim()) void runAiSearch(params.q);
   }, [params.mode, params.q]);
   const [query, setQuery] = useState('');
+
+  // Dictée vocale : bouton « 🎙️ Dictée vocale » ou touche micro / recherche de la télécommande
+  // (capturée tant que l'écran est affiché, l'assistant global Android TV ne s'ouvre pas).
+  const searchInputRef = useRef<TextInputInstance>(null);
+  const voice = useVoiceDictation({
+    inputRef: searchInputRef,
+    clear: () => (mode === 'ai' ? setAiQuery('') : setQuery('')),
+  });
+  const screenFocused = useIsFocused();
+  useVoiceKey(screenFocused, voice.start);
   const deferredQuery = useDebouncedValue(query, QUERY_DEBOUNCE_MS);
   const [filters, setFilters] = useState<SearchFilters>(NO_SEARCH_FILTERS);
   const filtered = hasSearchFilters(filters);
@@ -147,13 +159,17 @@ export default function SearchScreen() {
       {isTV ? <Text style={styles.tvTitle}>Recherche</Text> : null}
       <SegmentedTabs options={MODE_OPTIONS} value={mode} onChange={setSearchMode} changeOnFocus={false} />
       {mode === 'ai' ? (
-        <AiSearchPanel profileId={profile.id} sources={sources} isTV={isTV} />
+        <AiSearchPanel profileId={profile.id} sources={sources} isTV={isTV} inputRef={searchInputRef} voice={voice} />
       ) : (
         <>
+        <View style={styles.searchRow}>
         <TextField
+          ref={searchInputRef}
+          containerStyle={styles.searchField}
           label=""
           value={query}
           onChangeText={setQuery}
+          onEndEditing={(e) => voice.onEndEditing(e.nativeEvent.text ?? query)}
           placeholder="🔍 Chaîne, film ou série…"
           autoFocus={!isTV}
           hasTVPreferredFocus={isTV}
@@ -161,6 +177,8 @@ export default function SearchScreen() {
           autoCapitalize="none"
           accessibilityLabel="Rechercher dans les chaînes, films et séries"
         />
+        <VoiceSearchButton listening={voice.listening} onPress={voice.start} />
+        </View>
         <FilterChipRow label="Type" options={TYPE_OPTIONS} value={filters.type} onChange={(type) => setFilters((f) => ({ ...f, type }))} />
         <FilterChipRow
           label="Langue"
@@ -264,6 +282,14 @@ function buildSections(results: ReturnType<typeof searchAll> | null): Section[] 
 }
 
 const styles = StyleSheet.create({
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  searchField: {
+    flex: 1,
+  },
   content: {
     gap: 12,
   },

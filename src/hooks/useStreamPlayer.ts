@@ -53,16 +53,23 @@ export function buildVideoSource(uri: string, title?: string, agentIndex = 0): V
 }
 
 /**
- * Tampon de démarrage Android (ExoPlayer). expo-video n'expose que deux réglages :
- * - `preferredForwardBufferDuration` : tampon cible (≈ `maxBufferMs` 15 000) ;
- * - `minBufferForPlayback` : données requises pour démarrer ET reprendre après
- *   une coupure (≈ `bufferForPlaybackMs` 1 000) ; `minBufferMs` (2 500) et un
- *   `bufferForPlaybackAfterRebufferMs` distinct (2 000) ne sont pas réglables.
+ * Tampon Android (ExoPlayer) : démarrage quasi immédiat, gros tampon constitué ensuite.
+ *
+ * Cible souhaitée : `minBufferMs` 15 000 / `maxBufferMs` 50 000 / `bufferForPlaybackMs` 1 200 /
+ * `bufferForPlaybackAfterRebufferMs` 2 500 / `backBufferDurationMs` 10 000. expo-video 58
+ * n'expose que ces réglages (voir `VideoPlayerLoadControl.kt`), d'où l'équivalent le plus proche :
+ * - `preferredForwardBufferDuration` : `minBufferMs` = `maxBufferMs` = 50 s (chargement continu
+ *   jusqu'à 50 s d'avance) ;
+ * - `minBufferForPlayback` : `bufferForPlaybackMs` ET `bufferForPlaybackAfterRebufferMs` = 1,2 s
+ *   (pas de valeur distincte après coupure) ; `backBufferDurationMs` non réglable (0 par défaut) ;
+ * - plafond mémoire de 100 Mo : 50 s de 4K (~40 Mb/s) dépasseraient 250 Mo et satureraient la RAM
+ *   des box Android TV ; le tampon s'arrête au premier des deux seuils (durée ou taille).
  */
 const STARTUP_BUFFER = {
-  preferredForwardBufferDuration: 15,
-  minBufferForPlayback: 1,
-  prioritizeTimeOverSizeThreshold: true,
+  preferredForwardBufferDuration: 50,
+  minBufferForPlayback: 1.2,
+  maxBufferBytes: 100 * 1024 * 1024,
+  prioritizeTimeOverSizeThreshold: false,
 };
 
 /** Positionne la lecture (le lecteur natif se pilote par affectation). */
@@ -70,8 +77,11 @@ const seekTo = (player: VideoPlayer, seconds: number) => {
   player.currentTime = seconds;
 };
 
-/** Démarrage plus long : la qualité est abaissée d'un palier. */
+/** Démarrage plus long : la qualité est abaissée d'un palier (direct / HLS). */
 const START_TIMEOUT_MS = 3000;
+/** Fichier VOD (.mkv, .mp4…) : délai de démarrage toléré avant de signaler un fichier trop lourd. */
+const VOD_START_TIMEOUT_MS = 4000;
+const isVodFile = (url: string) => /\.(mkv|mp4|m4v|avi|mov|webm)(\?|#|$)/i.test(url) && !isHlsUrl(url);
 /** Plus de 2 coupures (mise en mémoire tampon) en 30 s : palier inférieur. */
 const STALL_WINDOW_MS = 30_000;
 const MAX_STALLS = 2;
@@ -151,8 +161,20 @@ export function useStreamPlayer(
     const s = session.current;
     if (!adaptive || getDeviceSettings().videoQuality !== 'auto') return;
     const heights = variantHeights(player);
-    // Flux à qualité unique : rien à abaisser.
-    if (heights.length < 2) return;
+    if (heights.length < 2) {
+      // Fichier VOD à qualité unique (1440p / 4K lourd) : aucune variante à choisir dans le flux,
+      // bandeau discret (une fois) pour proposer une version plus légère ou le lecteur externe.
+      const height = player.videoTrack?.size?.height ?? heights[0] ?? 0;
+      if (isVodFile(s.url) && !s.minimumNoticeShown) {
+        s.minimumNoticeShown = true;
+        notify(
+          height > 1080
+            ? `Fichier ${height >= 2000 ? '4K' : `${height}p`} lourd pour la connexion : préférez une version 1080p / 720p ou le lecteur externe`
+            : 'Connexion lente détectée : chargement du fichier en cours…',
+        );
+      }
+      return;
+    }
     const current = Math.min(player.videoTrack?.size?.height || Infinity, s.cap ?? Infinity, heights[0]);
     const next = heights.find((h) => h < current);
     if (next === undefined) {
@@ -212,10 +234,13 @@ export function useStreamPlayer(
       if (resumeAt > 0) seekTo(player, resumeAt);
       player.play();
       if (adaptive) {
-        s.startTimer = setTimeout(() => {
-          s.startTimer = null;
-          if (!s.started && token === s.token) downgrade();
-        }, START_TIMEOUT_MS);
+        s.startTimer = setTimeout(
+          () => {
+            s.startTimer = null;
+            if (!s.started && token === s.token) downgrade();
+          },
+          isVodFile(url) ? VOD_START_TIMEOUT_MS : START_TIMEOUT_MS,
+        );
       }
     })().catch((error: unknown) => console.warn('[player] chargement impossible', error));
     // Le titre, la position de départ et les réglages ne justifient pas de recharger le flux.

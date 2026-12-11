@@ -19,6 +19,8 @@ export interface PlayerProgressBarProps {
   /** Doivent être stables (`useCallback` / setter d'état) : sinon le `memo` ne sert à rien. */
   onScrubbingChange: (active: boolean) => void;
   onActivity: () => void;
+  /** TV : OK sur la barre (sans saut en attente) = Lecture / Pause. Stable aussi. */
+  onTogglePlay?: () => void;
 }
 
 /**
@@ -36,6 +38,7 @@ export const PlayerProgressBar = memo(function PlayerProgressBar({
   hasTVPreferredFocus,
   onScrubbingChange,
   onActivity,
+  onTogglePlay,
 }: PlayerProgressBarProps) {
   const time = useEvent(player, 'timeUpdate', {
     currentTime: player.currentTime,
@@ -51,16 +54,19 @@ export const PlayerProgressBar = memo(function PlayerProgressBar({
   return (
     <View style={styles.row}>
       <Text style={[styles.time, styles.elapsed]}>{formatTimecode(elapsed)}</Text>
-      <SeekBar
-        player={player}
-        currentTime={time.currentTime}
-        duration={duration}
-        bufferedPosition={time.bufferedPosition}
-        isTV={isTV}
-        hasTVPreferredFocus={hasTVPreferredFocus}
-        onScrubbingChange={onScrubbingChange}
-        onActivity={onActivity}
-      />
+      <View style={styles.bar}>
+        <SeekBar
+          player={player}
+          currentTime={time.currentTime}
+          duration={duration}
+          bufferedPosition={time.bufferedPosition}
+          isTV={isTV}
+          hasTVPreferredFocus={hasTVPreferredFocus}
+          onScrubbingChange={onScrubbingChange}
+          onActivity={onActivity}
+          onTogglePlay={onTogglePlay}
+        />
+      </View>
       <View style={styles.right}>
         <Text style={styles.time}>-{formatTimecode(duration - elapsed)}</Text>
         <Text style={styles.total}>{formatTimecode(duration)}</Text>
@@ -87,10 +93,21 @@ export const LiveProgrammeBar = memo(function LiveProgrammeBar({ programme }: { 
 });
 
 const styles = StyleSheet.create({
+  /** Largeur explicite : sous un parent `alignItems: 'center'` la barre s'écrasait au centre (TV). */
   row: {
+    width: '100%',
+    alignSelf: 'stretch',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+  },
+  /** Conteneur interne de la barre : prend toute la place entre les deux minutages. */
+  bar: {
+    flex: 1,
+    alignSelf: 'stretch',
+    justifyContent: 'center',
+    minWidth: 0,
+    minHeight: 36,
   },
   time: {
     color: colors.text,

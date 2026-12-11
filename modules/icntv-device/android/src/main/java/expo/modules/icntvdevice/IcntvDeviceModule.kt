@@ -34,9 +34,22 @@ class IcntvDeviceModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("IcntvDevice")
 
-    Events("onConfigReceived")
+    Events("onConfigReceived", "onVoiceKey")
 
-    OnDestroy { stopConfigServer() }
+    OnCreate {
+      VoiceKeyBridge.listener = { sendEvent("onVoiceKey", emptyMap<String, Any>()) }
+    }
+
+    OnDestroy {
+      stopConfigServer()
+      VoiceKeyBridge.captureEnabled = false
+      VoiceKeyBridge.listener = null
+    }
+
+    /** Écran Recherche actif : la touche micro / recherche ouvre la dictée ICNTV (voir `IcntvDevicePackage`). */
+    Function("setVoiceKeyCapture") { enabled: Boolean ->
+      VoiceKeyBridge.captureEnabled = enabled
+    }
 
     /**
      * Démarre le serveur de configuration (un seul à la fois). Le marqueur

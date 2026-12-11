@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type Ref } from 'react';
 import {
   StyleSheet,
   Text,
@@ -18,10 +18,12 @@ export interface TextFieldProps extends TextInputProps {
   /** Style du conteneur (largeur, flex…). */
   containerStyle?: StyleProp<ViewStyle>;
   error?: string;
+  /** Accès au champ natif (focus impératif : dictée vocale…). */
+  ref?: Ref<TextInputInstance>;
 }
 
 /** Champ texte avec libellé et bordure de focus (D-Pad ou tactile). */
-export function TextField({ label, error, style, containerStyle, onFocus, onBlur, ...props }: TextFieldProps) {
+export function TextField({ label, error, style, containerStyle, onFocus, onBlur, ref, ...props }: TextFieldProps) {
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<TextInputInstance>(null);
   // Dans un KeyboardSafeContainer : le champ est ramené au-dessus du clavier au focus.
@@ -30,7 +32,11 @@ export function TextField({ label, error, style, containerStyle, onFocus, onBlur
     <View style={[styles.wrapper, containerStyle]}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
       <TextInput
-        ref={inputRef}
+        ref={(node) => {
+          inputRef.current = node;
+          if (typeof ref === 'function') ref(node);
+          else if (ref) ref.current = node;
+        }}
         placeholderTextColor={colors.textMuted}
         autoCorrect={false}
         {...props}

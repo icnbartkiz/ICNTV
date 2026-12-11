@@ -18,6 +18,8 @@ export interface ConfigServerSession {
 type IcntvDeviceEvents = {
   /** Formulaire envoyé depuis le navigateur du téléphone. */
   onConfigReceived(event: { fields: Record<string, string> }): void;
+  /** Touche micro / recherche de la télécommande (capture activée par `setVoiceKeyCapture`). */
+  onVoiceKey(): void;
 };
 
 declare class IcntvDeviceModule extends NativeModule<IcntvDeviceEvents> {
@@ -27,6 +29,8 @@ declare class IcntvDeviceModule extends NativeModule<IcntvDeviceEvents> {
   /** `{{TOKEN}}` dans `formHtml` est remplacé par le jeton de session. */
   startConfigServer(formHtml: string, doneHtml: string, preferredPort: number): Promise<ConfigServerSession>;
   stopConfigServer(): void;
+  /** Absente des builds natifs antérieurs : vérifier `typeof` avant l'appel. */
+  setVoiceKeyCapture?(enabled: boolean): void;
 }
 
 /**
