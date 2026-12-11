@@ -63,7 +63,7 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
   const urlOf = (item: CatalogItem | null) =>
     item?.streamUrl ? applyLiveFormat(item.streamUrl, settings.liveFormat) : undefined;
   const previewUrl = urlOf(preview);
-  const { player, reload, notice } = useStreamPlayer(previewUrl, preview?.name, 0, { adaptive: true });
+  const { player, reload, notice, audioUnsupported } = useStreamPlayer(previewUrl, preview?.name, 0, { adaptive: true });
   const schedule = useSchedule(playlist, preview);
 
   useEffect(() => {
@@ -287,6 +287,8 @@ export function LiveTvLayout({ playlist }: { playlist: Playlist }) {
               channelNav={channelNav}
               onRetry={reload}
               onOpenExternal={canUseExternalPlayer ? () => void openExternal(preview) : undefined}
+              audioUnsupported={audioUnsupported}
+              onChangeSource={() => setFullscreen(false)}
               notice={notice}
             />
             <Text style={styles.previewTitle} numberOfLines={1}>

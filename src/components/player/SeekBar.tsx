@@ -38,6 +38,8 @@ const BUBBLE_WIDTH = 210;
 /** Curseur : diamètre au repos / avec le focus TV ou pendant le glissement. */
 const THUMB = 12;
 const THUMB_ACTIVE = 18;
+/** Hauteur de la zone de piste (le curseur actif y tient entièrement). */
+const TRACK_BOX = 22;
 
 /** Saut cumulé lisible : `+15s`, `-30s`, `+2 min 15s`. */
 export function formatSeekDelta(seconds: number): string {
@@ -460,8 +462,10 @@ function Track({
 }) {
   const ratio = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
   const bufferedRatio = duration > 0 ? Math.min(1, Math.max(0, buffered / duration)) : 0;
-  const x = ratio * width;
   const thumb = active ? THUMB_ACTIVE : THUMB;
+  // Curseur borné à la piste : il ne déborde jamais du cadre de focus TV.
+  const thumbLeft = Math.min(Math.max(0, ratio * width - thumb / 2), Math.max(0, width - thumb));
+  const x = thumbLeft + thumb / 2;
   return (
     <View style={styles.trackBox} pointerEvents="none">
       {bubble ? (
@@ -483,7 +487,7 @@ function Track({
         <View style={[styles.buffered, { width: `${bufferedRatio * 100}%` }]} />
         <View style={[styles.fill, { width: `${ratio * 100}%` }]} />
       </View>
-      <View style={[styles.thumb, active && styles.thumbActive, { left: x - thumb / 2 }]} />
+      <View style={[styles.thumb, active && styles.thumbActive, { left: thumbLeft, transform: [{ translateY: -thumb / 2 }] }]} />
     </View>
   );
 }
@@ -498,13 +502,18 @@ const styles = StyleSheet.create({
   tvGuide: {
     flex: 1,
     flexDirection: 'row',
-    alignItems: 'stretch',
+    alignItems: 'center',
   },
+  /**
+   * Cadre de focus TV : il épouse exactement la piste (aucun padding horizontal, même
+   * rayon que `trackBox`), le contour jaune n'est donc plus décalé par rapport à la barre.
+   */
   tvArea: {
     flex: 1,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 10,
+    alignSelf: 'center',
+    borderRadius: TRACK_BOX / 2,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
   },
   tvAreaFocused: {
     backgroundColor: 'rgba(255,255,255,0.08)',
@@ -512,11 +521,12 @@ const styles = StyleSheet.create({
     elevation: 0,
   },
   tvInner: {
-    height: 22,
+    height: TRACK_BOX,
     justifyContent: 'center',
+    borderRadius: TRACK_BOX / 2,
   },
   trackBox: {
-    height: 22,
+    height: TRACK_BOX,
     justifyContent: 'center',
   },
   /** Piste semi-transparente : 4 px au repos… */
@@ -543,9 +553,10 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     backgroundColor: colors.focus,
   },
+  /** Centré verticalement sur la piste : `top: 50%` + `translateY` (-moitié du diamètre). */
   thumb: {
     position: 'absolute',
-    top: (22 - THUMB) / 2,
+    top: '50%',
     width: THUMB,
     height: THUMB,
     borderRadius: THUMB / 2,
@@ -556,7 +567,6 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   thumbActive: {
-    top: (22 - THUMB_ACTIVE) / 2,
     width: THUMB_ACTIVE,
     height: THUMB_ACTIVE,
     borderRadius: THUMB_ACTIVE / 2,

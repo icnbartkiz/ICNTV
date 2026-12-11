@@ -129,7 +129,7 @@ export default function PlayerScreen() {
   const current = findItem(items, currentId);
   const streamUrl =
     current?.streamUrl && isLive ? applyLiveFormat(current.streamUrl, settings.liveFormat) : current?.streamUrl;
-  const { player, reload, notice } = useStreamPlayer(external ? undefined : streamUrl, current?.name, startAt, {
+  const { player, reload, notice, audioUnsupported } = useStreamPlayer(external ? undefined : streamUrl, current?.name, startAt, {
     adaptive: true,
   });
   const [castOpen, setCastOpen] = useState(false);
@@ -283,6 +283,8 @@ export default function PlayerScreen() {
           channelNav={channelNav}
           onRetry={reload}
           onOpenExternal={canUseExternalPlayer ? () => void launchExternal() : undefined}
+          audioUnsupported={audioUnsupported}
+          onChangeSource={() => goBack()}
           onCast={() => setCastOpen(true)}
           notice={notice}
           knownDuration={isLive ? 0 : (toInt(params.durationMin) ?? 0) * 60}

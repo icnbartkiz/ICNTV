@@ -23,7 +23,10 @@ export function AiKeySection() {
     void getAiKeyInfo().then(setInfo);
   }, []);
 
+  // Android TV : aucun bouton n'est désactivé pendant une action (le focus sauterait au menu
+  // latéral) ; les appuis pendant le chargement sont simplement ignorés.
   const save = async () => {
+    if (busy !== null || !value.trim()) return;
     setBusy('save');
     setMessage(null);
     try {
@@ -42,6 +45,7 @@ export function AiKeySection() {
   };
 
   const reset = async () => {
+    if (busy !== null) return;
     await setAiApiKey(null);
     setInfo(await getAiKeyInfo());
     setMessage({ text: 'Clé personnalisée supprimée : retour à la clé par défaut (si elle est configurée).', ok: true });
@@ -49,6 +53,7 @@ export function AiKeySection() {
 
   /** Teste la clé saisie si le champ est rempli, sinon la clé active. */
   const test = async () => {
+    if (busy !== null) return;
     setBusy('test');
     setMessage(null);
     try {
@@ -98,15 +103,14 @@ export function AiKeySection() {
       />
       {message ? <Text style={[styles.help, { color: message.ok ? colors.success : colors.danger }]}>{message.text}</Text> : null}
       <View style={styles.row}>
-        <Button label="🔌 Tester la connexion Gemini" variant="secondary" onPress={() => void test()} loading={busy === 'test'} disabled={busy !== null} />
+        <Button label="🔌 Tester la connexion Gemini" variant="secondary" onPress={() => void test()} loading={busy === 'test'} />
         <Button
           label="Vérifier et enregistrer"
           onPress={() => void save()}
           loading={busy === 'save'}
-          disabled={!value.trim() || busy !== null}
         />
         {info?.source === 'custom' ? (
-          <Button label="Revenir à la clé par défaut" variant="ghost" onPress={() => void reset()} disabled={busy !== null} />
+          <Button label="Revenir à la clé par défaut" variant="ghost" onPress={() => void reset()} />
         ) : null}
       </View>
     </View>

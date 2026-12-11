@@ -36,8 +36,14 @@ export function Button({
 }: ButtonProps) {
   return (
     <Focusable
-      onPress={onPress}
-      disabled={disabled || loading}
+      // Chargement : le bouton n'est PAS désactivé (il garderait mal le focus sur Android TV),
+      // les appuis supplémentaires sont ignorés et un indicateur remplace le libellé.
+      onPress={() => {
+        if (loading || disabled) return;
+        onPress();
+      }}
+      disabled={disabled}
+      accessibilityState={{ disabled: !!disabled, busy: !!loading }}
       hasTVPreferredFocus={hasTVPreferredFocus}
       onFocus={onFocus ? () => onFocus() : undefined}
       accessibilityLabel={label}

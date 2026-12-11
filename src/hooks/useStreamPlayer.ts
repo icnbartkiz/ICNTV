@@ -3,6 +3,14 @@ import { Platform } from 'react-native';
 import { useEventListener } from 'expo';
 import { useVideoPlayer, type VideoPlayer, type VideoSource } from 'expo-video';
 
+import {
+  bestCompatibleTrack,
+  failedTrackId,
+  isAudioDecoderError,
+  isCinemaCodecTrack,
+  manualAudio,
+  trackKey,
+} from '@/components/player/audioCompat';
 import { playerControls } from '@/components/player/playerControls';
 import {
   capConnection,
@@ -105,6 +113,8 @@ export function useStreamPlayer(
   });
   const settings = useDeviceSettings();
   const [notice, setNotice] = useState<PlayerNotice | null>(null);
+  /** URL dont toutes les pistes audio sont en codec « cinéma » non décodable (TrueHD / DTS…). */
+  const [audioUnsupportedFor, setAudioUnsupportedFor] = useState<string | null>(null);
   const session = useRef({
     /** URL demandée et URL réellement lue (HLS privilégié). */
     original: '',
@@ -120,6 +130,12 @@ export function useStreamPlayer(
     /** User-Agent utilisé (index dans `STREAM_USER_AGENTS`) ; conservé lors du repli 403. */
     agentIndex: 0,
     keepAgent: false,
+    /** Pistes audio en échec de décodage pour l'URL en cours (clé `trackKey`). */
+    badAudio: new Set<string>(),
+    /** Position de reprise après une bascule de piste audio (rechargement du flux). */
+    resumeAt: null as number | null,
+    /** Bascules audio tentées pour l'URL en cours (borne : nombre de pistes). */
+    audioRetries: 0,
   });
 
   const notify = (text: string) => setNotice((n) => ({ id: (n?.id ?? 0) + 1, text }));
@@ -165,7 +181,22 @@ export function useStreamPlayer(
     const preferHls = adaptive && prefs.videoQuality === 'auto' && prefs.liveFormat === 'auto' && !s.hlsRefused.has(uri);
     const url = preferHls ? applyLiveFormat(uri, 'm3u8') : uri;
     const agentIndex = s.keepAgent ? s.agentIndex : 0;
-    Object.assign(s, { original: uri, url, started: false, stalls: [], minimumNoticeShown: false, agentIndex, keepAgent: false });
+    // Nouveau média : les pistes en échec de l'ancien ne comptent plus.
+    if (uri !== s.original) {
+      s.badAudio = new Set();
+      s.audioRetries = 0;
+    }
+    const resumeAt = s.resumeAt ?? startAt;
+    s.resumeAt = null;
+    Object.assign(s, {
+      original: uri,
+      url,
+      started: false,
+      stalls: [],
+      minimumNoticeShown: false,
+      agentIndex,
+      keepAgent: false,
+    });
 
     void (async () => {
       if (adaptive) {
@@ -178,7 +209,7 @@ export function useStreamPlayer(
       }
       await player.replaceAsync(buildVideoSource(url, title, agentIndex));
       if (token !== s.token) return;
-      if (startAt > 0) seekTo(player, startAt);
+      if (resumeAt > 0) seekTo(player, resumeAt);
       player.play();
       if (adaptive) {
         s.startTimer = setTimeout(() => {
@@ -202,8 +233,52 @@ export function useStreamPlayer(
     playerControls.setMaxResolution(player, sizeForHeight(s.cap));
   }, [adaptive, player, settings.videoQuality, settings.dataSaver]);
 
+  /**
+   * Pistes chargées : si la piste active est en codec « cinéma » (TrueHD / DTS / E-AC3)
+   * et qu'une piste standard (AAC, AC3, MP3, Opus, VF…) existe, on bascule dessus,
+   * sauf choix manuel dans « Pistes & Qualité ».
+   */
+  useEventListener(player, 'availableAudioTracksChange', ({ availableAudioTracks }) => {
+    if (manualAudio.has(player) || availableAudioTracks.length < 2) return;
+    const s = session.current;
+    const current = player.audioTrack;
+    const currentBad = !!current && (s.badAudio.has(trackKey(current)) || isCinemaCodecTrack(current));
+    if (current && !currentBad) return;
+    const best = bestCompatibleTrack(availableAudioTracks, s.badAudio);
+    if (!best || isCinemaCodecTrack(best) || (current && trackKey(best) === trackKey(current))) return;
+    playerControls.setAudioTrack(player, best);
+  });
+
+  /**
+   * Erreur du décodeur audio (`MediaCodecAudioRenderer`, `NO_UNSUPPORTED_SUBTYPE`…) :
+   * la piste fautive est écartée, une autre piste est sélectionnée et le flux est
+   * relancé à la même position. Plus aucune piste lisible : `audioUnsupported`.
+   */
+  const recoverAudio = (message: string): boolean => {
+    const s = session.current;
+    if (!isAudioDecoderError(message)) return false;
+    const tracks = player.availableAudioTracks;
+    const failedId = failedTrackId(message);
+    const failed = tracks.find((t) => t.id && t.id === failedId) ?? player.audioTrack;
+    if (failed) s.badAudio.add(trackKey(failed));
+    const next = bestCompatibleTrack(tracks, s.badAudio);
+    if (!next || (failed && trackKey(next) === trackKey(failed)) || s.audioRetries >= tracks.length) {
+      setAudioUnsupportedFor(s.original);
+      return true;
+    }
+    s.audioRetries += 1;
+    const position = player.currentTime;
+    s.resumeAt = position > 0 ? position : startAt;
+    s.keepAgent = true;
+    playerControls.setAudioTrack(player, next);
+    notify(`Son non pris en charge : bascule sur la piste « ${next.name || next.label || next.language} »`);
+    load();
+    return true;
+  };
+
   useEventListener(player, 'statusChange', ({ status, error }) => {
     const s = session.current;
+    if (status === 'error' && Platform.OS === 'android' && error?.message && recoverAudio(error.message)) return;
     if (status === 'readyToPlay') {
       if (!s.started) {
         s.started = true;
@@ -235,5 +310,5 @@ export function useStreamPlayer(
     }
   });
 
-  return { player, reload: load, notice };
+  return { player, reload: load, notice, audioUnsupported: !!uri && audioUnsupportedFor === uri };
 }

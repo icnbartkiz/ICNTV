@@ -172,6 +172,8 @@ function XtreamForm({ prefill, sharing }: FormProps) {
   const canTest = server.trim() && username.trim() && password;
 
   const testConnection = async () => {
+    // Android TV : bouton jamais désactivé pendant l'action (focus conservé), appuis ignorés.
+    if (checking || saving || !canTest) return;
     if (!isLikelyValidUrl(server)) {
       setError('URL du serveur invalide (ex. http://exemple.com:8080).');
       return;
@@ -193,7 +195,7 @@ function XtreamForm({ prefill, sharing }: FormProps) {
   };
 
   const save = async () => {
-    if (!account) return;
+    if (!account || saving) return;
     setSaving(true);
     try {
       const serverUrl = normalizeXtreamServerUrl(server);
@@ -315,6 +317,7 @@ function M3UForm({ prefill, sharing }: FormProps) {
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const load = async () => {
+    if (loading || saving || !url.trim()) return;
     if (!isLikelyValidUrl(url)) {
       setError('URL invalide (ex. http://exemple.com/playlist.m3u).');
       return;
@@ -343,7 +346,7 @@ function M3UForm({ prefill, sharing }: FormProps) {
   const cancel = () => abortRef.current?.abort();
 
   const save = async () => {
-    if (!result) return;
+    if (!result || saving) return;
     if (epgUrl.trim() && !isLikelyValidUrl(epgUrl)) {
       setError('URL du guide EPG invalide.');
       return;
@@ -433,7 +436,8 @@ function M3UForm({ prefill, sharing }: FormProps) {
           label="Charger la playlist"
           variant={result ? 'secondary' : 'primary'}
           onPress={() => void load()}
-          disabled={!url.trim() || loading}
+          loading={loading}
+          disabled={!url.trim()}
           hasTVPreferredFocus={!!prefill?.m3uUrl && !result}
         />
         {result ? (

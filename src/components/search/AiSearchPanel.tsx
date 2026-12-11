@@ -110,7 +110,7 @@ function statusBanner(status: AiStatus, total: number | null, applying: boolean)
   if (status.phase === 'idle') return status.message ? { text: `ℹ️ ${status.message}`, tone: 'warn' } : null;
   if (status.phase === 'analyzing') {
     return {
-      text: status.via === 'gemini' ? '⏳ Analyse IA en cours via Gemini…' : '⏳ Analyse locale en cours (aucune clé IA configurée)…',
+      text: status.via === 'gemini' ? '⏳ Analyse IA en cours... (Gemini, jusqu’à ~20 s)' : '⏳ Analyse locale en cours (aucune clé IA configurée)…',
       tone: 'info',
     };
   }
@@ -315,7 +315,7 @@ export function AiSearchPanel({ profileId, sources, isTV }: AiSearchPanelProps) 
           ))}
         </View>
 
-        {busy ? <LoadingView label={status.via === 'gemini' ? 'Gemini analyse votre demande…' : 'Analyse locale…'} /> : null}
+        {busy ? <LoadingView label={status.via === 'gemini' ? 'Analyse IA en cours...' : 'Analyse locale…'} /> : null}
 
         {filters && !busy ? (
           <>
@@ -444,7 +444,7 @@ function LaunchButton({ isTV, busy, onPress }: { isTV: boolean; busy: boolean; o
       <View style={styles.launchContent}>
         {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.launchIcon}>✨</Text>}
         <Text style={styles.launchText} numberOfLines={1}>
-          {busy ? 'Analyse en cours…' : 'Recherche IA'}
+          {busy ? 'Analyse IA en cours...' : 'Recherche IA'}
         </Text>
       </View>
     </>
@@ -452,8 +452,11 @@ function LaunchButton({ isTV, busy, onPress }: { isTV: boolean; busy: boolean; o
   if (isTV || Platform.isTV) {
     return (
       <Focusable
-        onPress={onPress}
-        disabled={busy}
+        // Jamais `disabled` pendant l'analyse : le focus resterait perdu (saut vers « Accueil »).
+        onPress={() => {
+          if (busy) return;
+          onPress();
+        }}
         focusScale={1.04}
         accessibilityLabel="Lancer la recherche IA"
         accessibilityState={{ busy }}

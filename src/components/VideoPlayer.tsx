@@ -28,6 +28,7 @@ import { EpgProgressBar, formatRange } from './epg/EpgViews';
 import { LiveProgrammeBar, PlayerProgressBar } from './player/PlayerProgressBar';
 import { SeekHud, useTvSeekAccumulator } from './player/SeekBar';
 import { TracksPanel } from './player/TracksPanel';
+import { isAudioDecoderError } from './player/audioCompat';
 import { FocusSentinel, useDirectionalSentinels, useFocusSentinels, type FocusDirection } from './player/tvFocus';
 import { effectiveDuration, playerControls } from './player/playerControls';
 import { useDeviceType } from '@/hooks/useDeviceType';
@@ -90,6 +91,10 @@ export interface VideoPlayerProps {
   onRetry?: () => void;
   /** Ouvre le flux courant dans un lecteur externe (VLC, MX Player…). */
   onOpenExternal?: () => void;
+  /** Aucune piste audio décodable (Dolby TrueHD / DTS) : écran dédié avec lecteur externe. */
+  audioUnsupported?: boolean;
+  /** « Changer de source » : retour au choix du média / de la version. */
+  onChangeSource?: () => void;
   /** Mobile : bouton Cast (TV ICNTV du foyer, Chromecast / DLNA, partage). */
   onCast?: () => void;
   /** Message discret du lecteur (ex. « Connexion lente détectée : passage en 720p »). */
@@ -162,7 +167,7 @@ export function VideoPlayer(props: VideoPlayerProps) {
         {!fullscreen ? (
           <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="contain" />
         ) : null}
-        <PlayerStatus player={player} onRetry={props.onRetry} compact />
+        <PlayerStatus player={player} onRetry={props.onRetry} audioUnsupported={props.audioUnsupported} compact />
       </Pressable>
 
       <Modal
@@ -187,14 +192,44 @@ export function VideoPlayer(props: VideoPlayerProps) {
 function PlayerStatus({
   player,
   onRetry,
+  onOpenExternal,
+  onChangeSource,
+  audioUnsupported,
   compact,
 }: {
   player: ExpoVideoPlayer;
   onRetry?: () => void;
+  onOpenExternal?: () => void;
+  onChangeSource?: () => void;
+  audioUnsupported?: boolean;
   compact?: boolean;
 }) {
   const { status, error } = useEvent(player, 'statusChange', { status: player.status, error: undefined });
-  if (status === 'loading') {
+  if (audioUnsupported && status === 'error') {
+    return (
+      <View style={styles.statusLayer}>
+        <Text style={styles.errorText}>
+          Format audio cinéma (Dolby TrueHD / DTS) non pris en charge par cet appareil
+        </Text>
+        {!compact ? (
+          <View style={styles.statusActions}>
+            {onOpenExternal ? (
+              <Focusable onPress={onOpenExternal} style={[styles.pill, styles.pillPrimary]} hasTVPreferredFocus>
+                <Text style={styles.pillText}>Ouvrir dans VLC / Lecteur externe (Son compatible)</Text>
+              </Focusable>
+            ) : null}
+            {onChangeSource ? (
+              <Focusable onPress={onChangeSource} style={styles.pill} hasTVPreferredFocus={!onOpenExternal}>
+                <Text style={styles.pillText}>Changer de source</Text>
+              </Focusable>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+  // Erreur de décodeur audio en cours de récupération (bascule de piste) : pas d'écran bloquant.
+  if (status === 'loading' || (status === 'error' && isAudioDecoderError(error?.message))) {
     return (
       <View style={styles.statusLayer} pointerEvents="none">
         <ActivityIndicator size={compact ? 'small' : 'large'} color={colors.text} />
@@ -236,6 +271,8 @@ function FullscreenPlayer({
   onCast,
   notice,
   knownDuration = 0,
+  audioUnsupported,
+  onChangeSource,
   backRef,
 }: VideoPlayerProps & { backRef: RefObject<(() => boolean) | null> }) {
   const { isTV } = useDeviceType();
@@ -463,7 +500,13 @@ function FullscreenPlayer({
         <View style={StyleSheet.absoluteFill} {...gestures.panHandlers} />
       )}
 
-      <PlayerStatus player={player} onRetry={onRetry} />
+      <PlayerStatus
+        player={player}
+        onRetry={onRetry}
+        onOpenExternal={onOpenExternal}
+        onChangeSource={onChangeSource}
+        audioUnsupported={audioUnsupported}
+      />
 
       {notice ? <NoticeToast key={notice.id} text={notice.text} /> : null}
 
@@ -1190,6 +1233,12 @@ const styles = StyleSheet.create({
     gap: 12,
     padding: 12,
   },
+  statusActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 12,
+  },
   errorText: {
     color: colors.text,
     backgroundColor: 'rgba(0,0,0,0.6)',
@@ -1431,6 +1480,9 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.15)',
   },
   pillActive: {
+    backgroundColor: colors.primary,
+  },
+  pillPrimary: {
     backgroundColor: colors.primary,
   },
   pillText: {

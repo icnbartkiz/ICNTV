@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode, type Ref } from 'react';
 import {
   Animated,
+  Platform,
   Pressable,
   StyleSheet,
   type PressableProps,
@@ -55,6 +56,8 @@ export function Focusable({
   onFocus,
   onBlur,
   disabled,
+  onPress,
+  onLongPress,
   ...pressableProps
 }: FocusableProps) {
   const [focused, setFocused] = useState(false);
@@ -65,13 +68,17 @@ export function Focusable({
 
   return (
     <Pressable
-      // Désactivé pendant qu'il a le focus (chargement, bouton grisé après un clic) : il le
-      // garde, sinon Android TV le renverrait au premier élément de l'écran (menu latéral).
-      focusable={!disabled || focused}
-      disabled={disabled}
+      // Android TV : JAMAIS de `disabled` natif. Une vue focalisée qui devient désactivée
+      // (chargement, bouton grisé après un clic) perd le focus, qu'Android renvoie au premier
+      // élément de l'écran (« Accueil » du menu latéral). L'élément reste donc activable et
+      // focusable ; les appuis sont simplement ignorés tant qu'il est « désactivé ».
+      focusable={IS_TV || !disabled || focused}
+      disabled={IS_TV ? false : disabled}
       accessibilityRole="button"
       accessibilityState={{ disabled: !!disabled }}
       {...pressableProps}
+      onPress={onPress ? (e) => !disabled && onPress(e) : undefined}
+      onLongPress={onLongPress ? (e) => !disabled && onLongPress(e) : undefined}
       style={outerLayout(style)}
       onFocus={(e) => {
         setFocused(true);
@@ -102,6 +109,8 @@ export function Focusable({
     </Pressable>
   );
 }
+
+const IS_TV = Platform.isTV;
 
 const styles = StyleSheet.create({
   base: {

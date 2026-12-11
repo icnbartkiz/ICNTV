@@ -77,6 +77,8 @@ function EditForm({ playlist }: { playlist: Playlist }) {
         };
 
   const testGuide = async () => {
+    // Android TV : bouton jamais désactivé pendant l'action (focus conservé), appuis ignorés.
+    if (testing) return;
     const next = draft();
     setTesting(true);
     setError(null);
@@ -102,6 +104,7 @@ function EditForm({ playlist }: { playlist: Playlist }) {
   };
 
   const save = async () => {
+    if (saving) return;
     if (playlist.type === 'm3u' && epgUrl.trim() && !isLikelyValidUrl(epgUrl)) {
       setError('URL du guide EPG invalide.');
       return;
@@ -196,7 +199,7 @@ function EditForm({ playlist }: { playlist: Playlist }) {
               label="Télécharger / tester le guide"
               variant="secondary"
               onPress={() => void testGuide()}
-              disabled={testing}
+              loading={testing}
             />
           ) : null}
           <Button label="Enregistrer" onPress={() => void save()} loading={saving} />

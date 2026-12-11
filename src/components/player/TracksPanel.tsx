@@ -5,6 +5,7 @@ import type { AudioTrack, SubtitleTrack, VideoPlayer, VideoTrack } from 'expo-vi
 
 import { Focusable } from '../Focusable';
 import { playerControls } from './playerControls';
+import { isCinemaCodecTrack, manualAudio } from './audioCompat';
 import { LIVE_FORMAT_LABELS } from '@/services/playback';
 import {
   capConnection,
@@ -21,9 +22,9 @@ import { colors } from '@/theme';
 export type TracksTab = 'audio' | 'subtitles' | 'quality';
 
 const TABS: { key: TracksTab; label: string }[] = [
-  { key: 'audio', label: '🔊 Audio' },
-  { key: 'subtitles', label: '💬 Sous-titres' },
-  { key: 'quality', label: '📺 Qualité' },
+  { key: 'audio', label: 'Audio' },
+  { key: 'subtitles', label: 'Sous-titres' },
+  { key: 'quality', label: 'Qualité' },
 ];
 
 const LANGUAGES: Record<string, string> = {
@@ -55,9 +56,7 @@ function trackLabel(t: { label?: string; language?: string; name?: string }, ind
   const base = t.label?.trim() || t.name?.trim() || language || t.language?.toUpperCase();
   if (!base) return `Piste ${index + 1}`;
   // « English » + code « en » : on précise la langue en français.
-  return language && !base.toLowerCase().includes(language.toLowerCase()) && base !== t.language
-    ? `${base} · ${language}`
-    : base;
+  return language && !base.toLowerCase().includes(language.toLowerCase()) && base !== t.language ? `${base} · ${language}` : base;
 }
 
 const sameTrack = (
@@ -85,9 +84,6 @@ function qualityLevels(tracks: VideoTrack[]): VideoTrack[] {
   }
   return [...byHeight.values()].sort((a, b) => b.size.height - a.size.height);
 }
-
-/** Lecteurs dont la piste audio a été choisie à la main (sinon : Auto / Défaut). */
-const manualAudio = new WeakSet<VideoPlayer>();
 
 /** Piste par défaut : français si disponible, sinon la première du flux. */
 function defaultAudioTrack(tracks: AudioTrack[]): AudioTrack | undefined {
@@ -163,6 +159,9 @@ export function TracksPanel({
           ...availableAudioTracks.map((t: AudioTrack, i) => ({
             key: `a${i}`,
             label: trackLabel(t, i),
+            detail: isCinemaCodecTrack(t)
+              ? 'son cinéma (TrueHD / DTS / E-AC3) : peut être illisible sur cet appareil'
+              : undefined,
             selected: !auto && sameTrack(audioTrack, t),
             onSelect: () => {
               manualAudio.add(player);
@@ -171,7 +170,8 @@ export function TracksPanel({
           })),
         ]
       : [];
-    if (availableAudioTracks.length < 2) empty = 'Une seule piste audio dans ce flux.';
+    if (availableAudioTracks.length === 0) empty = 'Aucune piste audio détectée pour le moment.';
+    else if (availableAudioTracks.length < 2) empty = 'Une seule piste audio dans ce flux.';
   } else if (tab === 'subtitles') {
     options = [
       {
@@ -247,27 +247,33 @@ export function TracksPanel({
         </Focusable>
       </View>
       <View style={styles.tabs} accessibilityRole="tablist">
-        {TABS.map((t) => (
-          <Focusable
-            key={t.key}
-            onPress={() => {
-              setTab(t.key);
-              onActivity();
-            }}
-            onFocus={() => {
-              // TV : les onglets changent au simple passage du focus.
-              if (isTV) setTab(t.key);
-              onActivity();
-            }}
-            hasTVPreferredFocus={t.key === 'audio'}
-            focusScale={1.03}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: tab === t.key }}
-            style={[styles.tab, tab === t.key && styles.tabActive]}
-          >
-            <Text style={styles.tabText}>{t.label}</Text>
-          </Focusable>
-        ))}
+        {TABS.map((t) => {
+          const isSelected = tab === t.key;
+          return (
+            <Focusable
+              key={t.key}
+              onPress={() => {
+                setTab(t.key);
+                onActivity();
+              }}
+              onFocus={() => {
+                // TV : les onglets changent au simple passage du focus.
+                if (isTV) setTab(t.key);
+                onActivity();
+              }}
+              hasTVPreferredFocus={t.key === 'audio'}
+              focusScale={1.03}
+              accessibilityRole="tab"
+              accessibilityLabel={t.label}
+              accessibilityState={{ selected: isSelected }}
+              style={[styles.tab, isSelected && styles.tabActive]}
+            >
+              <Text style={[styles.tabText, { color: isSelected ? '#0F172A' : '#F8FAFC' }]} numberOfLines={1}>
+                {t.label}
+              </Text>
+            </Focusable>
+          );
+        })}
       </View>
       <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
         {header ? <Text style={styles.qualityInfo}>{header}</Text> : null}
@@ -356,15 +362,19 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 10,
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    justifyContent: 'center',
+    minHeight: 42,
+    paddingHorizontal: 6,
+    backgroundColor: '#1E293B',
   },
   tabActive: {
-    backgroundColor: colors.primary,
+    backgroundColor: '#F8FAFC',
   },
   tabText: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: '700',
+    color: '#F8FAFC',
+    fontSize: 15,
+    fontWeight: '800',
+    textAlign: 'center',
   },
   list: {
     flex: 1,

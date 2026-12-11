@@ -63,7 +63,10 @@ export function SyncSection({ preferFocus = false }: { preferFocus?: boolean }) 
     void syncNow();
   }, []);
 
+  // Android TV : aucun bouton désactivé pendant une action (le focus sauterait sur « Accueil »
+  // du menu latéral) ; les appuis pendant le chargement sont ignorés ici.
   const run = async (kind: NonNullable<typeof busy>, task: () => Promise<string>) => {
+    if (busy !== null) return;
     setBusy(kind);
     setMessage(null);
     try {

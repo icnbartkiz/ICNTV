@@ -41,17 +41,23 @@ export const DEFAULT_AI_API_KEY = cleanApiKey(process.env.EXPO_PUBLIC_AI_API_KEY
 const generateUrl = (model: string) => `${API_BASE}/${model}:generateContent`;
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-/** Repli si le listing des modèles échoue (réseau, droits de la clé). */
-export const FALLBACK_GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash'];
+/**
+ * Ordre de la cascade : `gemini-3.8-flash` (fiable, ~9-10 s) d'abord ; `gemini-flash-latest`
+ * en dernier recours (souvent en HTTP 503). Sert aussi de repli si le listing des modèles
+ * échoue (réseau, droits de la clé).
+ */
+export const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-flash-latest'];
+export const FALLBACK_GEMINI_MODELS = GEMINI_MODELS;
 /** Ordre préféré quand ces modèles sont proposés par l'API ; les autres `gemini-*-flash` suivent. */
-const PREFERRED_GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-flash-latest'];
+const PREFERRED_GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-flash-latest'];
 /** Nombre maximal de modèles essayés par requête (temps de réponse borné). */
 const MAX_CASCADE = 4;
 const MODELS_CACHE_MS = 12 * 3_600_000;
 /** Listing en échec : la liste statique est gardée 5 min avant un nouvel essai. */
 const MODELS_FAILURE_CACHE_MS = 5 * 60_000;
 const LIST_TIMEOUT_MS = 8_000;
-const TIMEOUT_MS = 15_000;
+/** Délai par tentative (par modèle) : `gemini-3.8-flash` répond en ~9-10 s, marge incluse. */
+const TIMEOUT_MS = 18_000;
 /** Modèle introuvable / retiré (404) : mis de côté longtemps. */
 const MODEL_MISSING_MS = 10 * 60_000;
 /** Surcharge passagère (503, 429, 5xx, délai, réseau) : mis de côté brièvement. */

@@ -22,6 +22,7 @@ export function TmdbKeySection() {
   }, []);
 
   const save = async () => {
+    if (busy || !value.trim()) return;
     setBusy(true);
     setMessage(null);
     try {

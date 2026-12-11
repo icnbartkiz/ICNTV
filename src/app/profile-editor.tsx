@@ -93,6 +93,7 @@ export default function ProfileEditorScreen() {
   };
 
   const save = async () => {
+    if (saving) return;
     if (!name.trim()) {
       setNameError('Le nom est obligatoire.');
       return;
