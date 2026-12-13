@@ -8,6 +8,10 @@ import { isContentLanguage, LANGUAGE_LABELS, LANGUAGE_NAMES, type ContentLanguag
 
 export type AiContentType = 'all' | 'movie' | 'series' | 'live';
 
+/** Ordre des films / séries : pertinence (défaut), note décroissante ou année décroissante. */
+export const AI_SORT_BY = ['relevance', 'rating', 'year'] as const;
+export type AiSortBy = (typeof AI_SORT_BY)[number];
+
 export const AI_GENRES = [
   'action',
   'adventure',
@@ -152,6 +156,8 @@ export interface AiFilters {
   tmdbKeywordQueries: string[];
   /** Phrase courte (FR) expliquant ce qui a été compris. */
   explanation: string;
+  /** Ordre des films / séries (« les mieux notés » = rating, « les plus récents » = year). */
+  sortBy: AiSortBy;
 }
 
 export const EMPTY_AI_FILTERS: AiFilters = {
@@ -170,6 +176,7 @@ export const EMPTY_AI_FILTERS: AiFilters = {
   searchTerms: [],
   tmdbKeywordQueries: [],
   explanation: '',
+  sortBy: 'relevance',
 };
 
 const CONTENT_TYPES: readonly AiContentType[] = ['all', 'movie', 'series', 'live'];
@@ -268,6 +275,7 @@ export function sanitizeAiFilters(raw: unknown): AiFilters {
     searchTerms: toStrings(o.searchTerms, 24).map((t) => t.toLowerCase()),
     tmdbKeywordQueries: toStrings(o.tmdbKeywordQueries, 3).map((t) => t.toLowerCase()),
     explanation: typeof o.explanation === 'string' ? o.explanation.trim().slice(0, 300) : '',
+    sortBy: (AI_SORT_BY as readonly unknown[]).includes(o.sortBy) ? (o.sortBy as AiSortBy) : 'relevance',
   };
 }
 

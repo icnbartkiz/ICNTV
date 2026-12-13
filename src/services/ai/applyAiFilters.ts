@@ -307,7 +307,12 @@ function filterMedia(
     scored.push({ item, score, rating });
   }
   return scored
-    .sort((a, b) => b.score - a.score || b.rating - a.rating || (b.item.year ?? 0) - (a.item.year ?? 0))
+    .sort((a, b) => {
+      const byYear = (b.item.year ?? 0) - (a.item.year ?? 0);
+      if (f.sortBy === 'rating') return b.rating - a.rating || b.score - a.score || byYear;
+      if (f.sortBy === 'year') return byYear || b.score - a.score || b.rating - a.rating;
+      return b.score - a.score || b.rating - a.rating || byYear;
+    })
     .map((s) => s.item);
 }
 

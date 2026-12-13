@@ -5,21 +5,20 @@
  *   Aucune clé : analyse hors-ligne uniquement.
  * - Endpoint officiel `v1beta/models/{model}:generateContent`, SANS paramètre
  *   `?key=` (les clés `AQ.…` reçoivent un 401 si la clé est dans l'URL) : la clé
- *   part uniquement dans l'en-tête `x-goog-api-key`, pour tous les formats
- *   (`AQ.…` comme `AIza…`). La clé est nettoyée (espaces, guillemets).
- * - Modèles découverts dynamiquement (`resolveAvailableGeminiModels`) : liste
- *   `GET v1beta/models` (cache 12 h par clé), modèles `generateContent` de la
- *   famille `flash` classés du plus récent au plus ancien ; liste statique
- *   `gemini-flash-latest`, `gemini-2.5-flash` si le listing échoue. Aucun nom
- *   de modèle n'est imposé : un modèle retiré disparaît du listing. Modèle retiré (HTTP 404),
- *   surcharge (503 « high demand »), quota (429), délai ou erreur réseau :
- *   bascule silencieuse sur le modèle suivant ; le
- *   parseur local hors-ligne n'intervient qu'une fois toute la liste épuisée
- *   (ou clé refusée). Un modèle surchargé passe en fin de liste 2 min, un
- *   modèle introuvable (404) 10 min.
+ *   part uniquement dans l'en-tête `x-goog-api-key`. La clé est nettoyée.
+ * - Course parallèle (`raceGemini`) : `gemini-2.5-flash` et `gemini-3.8-flash`
+ *   sont interrogés EN MÊME TEMPS (`Promise.any`). La première réponse HTTP 200
+ *   exploitable gagne et annule aussitôt l'autre requête (AbortController
+ *   partagé). Délai global de la course : 12 s. Raisonnement désactivé et
+ *   réponse JSON courte (350 jetons max) : réponse attendue en 1 à 2 s.
+ *   `gemini-flash-latest` n'est plus utilisé (alias souvent saturé → délai dépassé).
+ * - Prompt minimal : la phrase, au plus 60 noms de catégories du catalogue (les
+ *   plus pertinents) et le schéma JSON attendu. Les critères hors schéma (année
+ *   maximale, durée, programme EPG, thèmes) viennent du parseur local.
+ * - Les deux modèles en échec (ou clé refusée) : parseur local hors-ligne.
  */
-import { createTimeoutSignal, NetworkError, toNetworkError } from '../http';
-import { AI_GENRE_LABELS, AI_GENRES, isEmptyFilters, sanitizeAiFilters, type AiFilters } from './aiFilters';
+import { NetworkError, toNetworkError } from '../http';
+import { AI_GENRES, AI_SORT_BY, isEmptyFilters, sanitizeAiFilters, type AiFilters } from './aiFilters';
 import { completeThemes } from './aiThemes';
 import { parseNaturalQuery } from './localNlpParser';
 import { aiKeyStore } from '@/storage/secureStore';
@@ -36,122 +35,6 @@ export function cleanApiKey(raw: string | null | undefined): string {
 
 /** Clé par défaut, fournie par l'environnement de build (jamais écrite dans le code). */
 export const DEFAULT_AI_API_KEY = cleanApiKey(process.env.EXPO_PUBLIC_AI_API_KEY);
-
-/** URL generateContent exacte, jamais de `?key=` (clé dans l'en-tête `x-goog-api-key`). */
-const generateUrl = (model: string) => `${API_BASE}/${model}:generateContent`;
-
-const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-/**
- * Ordre de la cascade : `gemini-3.8-flash` (fiable, ~9-10 s) d'abord ; `gemini-flash-latest`
- * en dernier recours (souvent en HTTP 503). Sert aussi de repli si le listing des modèles
- * échoue (réseau, droits de la clé).
- */
-export const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-flash-latest'];
-export const FALLBACK_GEMINI_MODELS = GEMINI_MODELS;
-/** Ordre préféré quand ces modèles sont proposés par l'API ; les autres `gemini-*-flash` suivent. */
-const PREFERRED_GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-flash-latest'];
-/** Nombre maximal de modèles essayés par requête (temps de réponse borné). */
-const MAX_CASCADE = 4;
-const MODELS_CACHE_MS = 12 * 3_600_000;
-/** Listing en échec : la liste statique est gardée 5 min avant un nouvel essai. */
-const MODELS_FAILURE_CACHE_MS = 5 * 60_000;
-const LIST_TIMEOUT_MS = 8_000;
-/** Délai par tentative (par modèle) : `gemini-3.8-flash` répond en ~9-10 s, marge incluse. */
-const TIMEOUT_MS = 18_000;
-/** Modèle introuvable / retiré (404) : mis de côté longtemps. */
-const MODEL_MISSING_MS = 10 * 60_000;
-/** Surcharge passagère (503, 429, 5xx, délai, réseau) : mis de côté brièvement. */
-const MODEL_BUSY_MS = 2 * 60_000;
-
-/** Modèles en échec récent : fin de la mise à l'écart. */
-const failedModels = new Map<string, number>();
-
-// --- Découverte des modèles -------------------------------------------------------------
-
-interface GeminiModelInfo {
-  name?: string;
-  supportedGenerationMethods?: string[];
-}
-
-const modelsCache = new Map<string, { models: string[]; expires: number }>();
-
-/** `gemini-2.5-flash-lite-preview-06-17` → [2, 5] ; `gemini-flash-latest` → [] */
-const versionOf = (id: string) => (/^gemini-(\d+)(?:\.(\d+))?/.exec(id) ?? []).slice(1).map((n) => Number(n ?? 0));
-
-/** Classement : préférés d'abord, puis version décroissante, stable avant preview, complet avant lite. */
-export function rankGeminiModels(ids: string[]): string[] {
-  const flash = [...new Set(ids)].filter(
-    (id) => /^gemini-/.test(id) && /flash/.test(id) && !/(image|tts|audio|live|embedding|thinking|8b)/.test(id),
-  );
-  const preferred = PREFERRED_GEMINI_MODELS.filter((id) => flash.includes(id));
-  const others = flash
-    .filter((id) => !preferred.includes(id))
-    .sort((a, b) => {
-      const [va, vb] = [versionOf(a), versionOf(b)];
-      for (let i = 0; i < 2; i++) if ((vb[i] ?? -1) !== (va[i] ?? -1)) return (vb[i] ?? -1) - (va[i] ?? -1);
-      const rank = (id: string) => (/(preview|exp)/.test(id) ? 2 : 0) + (/lite/.test(id) ? 1 : 0);
-      return rank(a) - rank(b) || a.localeCompare(b);
-    });
-  return [...preferred, ...others];
-}
-
-/**
- * Modèles `generateContent` réellement disponibles pour cette clé, du préféré
- * au dernier recours (cache mémoire 12 h par clé). Ne rejette jamais : liste
- * statique `FALLBACK_GEMINI_MODELS` si le listing échoue.
- */
-export async function resolveAvailableGeminiModels(apiKey: string): Promise<string[]> {
-  const key = cleanApiKey(apiKey);
-  const cached = modelsCache.get(key);
-  if (cached && cached.expires > Date.now()) return cached.models;
-  const timeout = createTimeoutSignal(LIST_TIMEOUT_MS);
-  try {
-    const ids: string[] = [];
-    let pageToken = '';
-    for (let page = 0; page < 5; page++) {
-      const url = `${API_BASE}?pageSize=1000${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-      const response = await fetch(url, { signal: timeout.signal, headers: { 'x-goog-api-key': key } });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = (await response.json()) as { models?: GeminiModelInfo[]; nextPageToken?: string };
-      for (const m of data.models ?? []) {
-        if (m.name && m.supportedGenerationMethods?.includes('generateContent')) ids.push(m.name.replace(/^models\//, ''));
-      }
-      pageToken = data.nextPageToken ?? '';
-      if (!pageToken) break;
-    }
-    const ranked = rankGeminiModels(ids);
-    if (ranked.length === 0) throw new Error('aucun modèle flash');
-    modelsCache.set(key, { models: ranked, expires: Date.now() + MODELS_CACHE_MS });
-    return ranked;
-  } catch {
-    modelsCache.set(key, { models: FALLBACK_GEMINI_MODELS, expires: Date.now() + MODELS_FAILURE_CACHE_MS });
-    return FALLBACK_GEMINI_MODELS;
-  } finally {
-    timeout.cleanup();
-  }
-}
-
-/** Modèles à essayer dans l'ordre de la cascade, ceux en échec récent en dernier (jamais retirés). */
-async function modelOrder(apiKey: string): Promise<string[]> {
-  const models = (await resolveAvailableGeminiModels(apiKey)).slice(0, MAX_CASCADE);
-  const now = Date.now();
-  const healthy = models.filter((m) => (failedModels.get(m) ?? 0) <= now);
-  return [...healthy, ...models.filter((m) => !healthy.includes(m))];
-}
-
-/** Erreur passagère propre au modèle ou au réseau : on bascule sur le modèle suivant. */
-function isTransient(error: unknown): boolean {
-  if (!(error instanceof NetworkError)) return true;
-  if (error.code === 'auth') return false;
-  const status = error.status;
-  return status === undefined || status === 429 || status === 408 || status >= 500;
-}
-
-function noteFailure(model: string, error: unknown) {
-  if (!(error instanceof NetworkError)) return;
-  if (error.status === 404) failedModels.set(model, Date.now() + MODEL_MISSING_MS);
-  else if (error.code !== 'auth' && error.code !== 'parse' && isTransient(error)) failedModels.set(model, Date.now() + MODEL_BUSY_MS);
-}
 
 // --- Clé ------------------------------------------------------------------------------
 
@@ -189,76 +72,28 @@ export async function setAiApiKey(key: string | null) {
   await aiKeyStore.set(cleanApiKey(key) || null);
 }
 
-// --- Appel Gemini ----------------------------------------------------------------------
+// --- Appel Gemini (course parallèle) --------------------------------------------------
 
-const GENRE_GLOSSARY = AI_GENRES.map((g) => `${g} (${AI_GENRE_LABELS[g]})`).join(', ');
+const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
-const SYSTEM_PROMPT = `Tu es le moteur de recherche de l'application IPTV ICNTV (films, séries, chaînes TV en direct avec guide EPG).
-Traduis la demande de l'utilisateur (souvent en français, parfois dictée à la voix) en filtres JSON stricts. Ces filtres servent à un matching STRICT dans le catalogue de l'utilisateur : n'invente aucun critère absent de la demande.
-Règles :
-- contentType : "movie" (film), "series" (série), "live" (chaîne TV, direct, match, info, JT, en ce moment) ou "all" si rien n'est précisé.
-- includeGenres / excludeGenres : identifiants de genres TMDB normalisés, uniquement parmi : ${GENRE_GLOSSARY}. « historique » = history ; « qui fait peur » = horror. Les négations (« sans », « pas de », « évite ») vont dans excludeGenres. Si la demande porte sur un thème narratif (religion, histoire, guerre…) sans parler de musique, ajoute "music" dans excludeGenres pour écarter concerts et clips.
-- themes : sujets explicites de la demande, en français, majuscule initiale, 0 à 3 éléments (ex. « un film historique qui parle de religion » → ["Religion", "Histoire"] ; « un film sur l'espace » → ["Espace"]). [] si la demande ne cite aucun sujet.
-- searchTerms : si themes est non vide, 8 à 12 mots-clés et synonymes en minuscules, en français ET en anglais, susceptibles d'apparaître dans un titre, un nom de catégorie ou un synopsis (ex. religion → "religion", "religieux", "foi", "dieu", "église", "prêtre", "moine", "pape", "bible", "coran", "islam", "chrétien", "juif", "prophète", "spirituel", "monastère", "croisade", "faith", "church", "god", "priest"). Sinon [].
-- tmdbKeywordQueries : si themes est non vide, 1 à 3 mots-clés TMDB courts en anglais (ex. ["religion", "faith", "christianity"] ou ["islam"]). Sinon [].
-- actorName : nom complet d'un acteur ou réalisateur cité, sinon null. Corrige l'orthographe si elle est évidente.
-- yearMin / yearMax : années (ex. « récent » = ${new Date().getFullYear() - 3} au minimum ; « années 90 » = 1990–1999 ; « ancien / classique » = yearMax 1999), sinon null.
-- minRating : note minimale sur 10 (« bien noté » = 7, « excellent / chef-d'œuvre » = 7.5), sinon null.
-- maxDurationMinutes : durée maximale (« court » = 100, « moins de 2 h » = 120), sinon null.
-- language : langue audio demandée, code ISO parmi "ar", "fr", "en", "es", "tr", "ko", "ja", "hi" (« en arabe », « film égyptien » = "ar" ; « série turque » = "tr" ; « film français » / « en VF » = "fr" ; « en anglais » / « américain » = "en" ; « coréen » = "ko" ; « japonais » = "ja" ; « indien » / « Bollywood » = "hi" ; « espagnol » = "es"), sinon null.
-- epgKeywords : mots précis à chercher dans le programme en cours des chaînes (ex. "Ligue 1", "rugby", "journal"), sinon [].
-- titleKeywords : mots d'un titre précis cité par l'utilisateur, sinon [].
-- explanation : une phrase courte en français décrivant ce que tu as compris.
-Format de sortie OBLIGATOIRE : un unique objet JSON valide conforme au schéma fourni, avec TOUS les champs (tableaux vides [] et null quand un critère est absent). Aucun texte avant ou après, aucun bloc markdown, aucun commentaire.`;
+/** URL generateContent exacte, jamais de `?key=` (clé dans l'en-tête `x-goog-api-key`). */
+const generateUrl = (model: string) => `${API_BASE}/${model}:generateContent`;
 
-const RESPONSE_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    contentType: { type: 'STRING', enum: ['all', 'movie', 'series', 'live'] },
-    includeGenres: { type: 'ARRAY', items: { type: 'STRING', enum: [...AI_GENRES] } },
-    excludeGenres: { type: 'ARRAY', items: { type: 'STRING', enum: [...AI_GENRES] } },
-    themes: { type: 'ARRAY', items: { type: 'STRING' } },
-    searchTerms: { type: 'ARRAY', items: { type: 'STRING' } },
-    tmdbKeywordQueries: { type: 'ARRAY', items: { type: 'STRING' } },
-    actorName: { type: 'STRING', nullable: true },
-    yearMin: { type: 'INTEGER', nullable: true },
-    yearMax: { type: 'INTEGER', nullable: true },
-    minRating: { type: 'NUMBER', nullable: true },
-    maxDurationMinutes: { type: 'INTEGER', nullable: true },
-    language: { type: 'STRING', nullable: true, enum: ['ar', 'fr', 'en', 'es', 'tr', 'ko', 'ja', 'hi'] },
-    epgKeywords: { type: 'ARRAY', items: { type: 'STRING' } },
-    titleKeywords: { type: 'ARRAY', items: { type: 'STRING' } },
-    explanation: { type: 'STRING' },
-  },
-  required: [
-    'contentType',
-    'includeGenres',
-    'excludeGenres',
-    'themes',
-    'searchTerms',
-    'tmdbKeywordQueries',
-    'epgKeywords',
-    'titleKeywords',
-    'explanation',
-  ],
-  propertyOrdering: [
-    'contentType',
-    'includeGenres',
-    'excludeGenres',
-    'themes',
-    'searchTerms',
-    'tmdbKeywordQueries',
-    'actorName',
-    'yearMin',
-    'yearMax',
-    'minRating',
-    'maxDurationMinutes',
-    'language',
-    'epgKeywords',
-    'titleKeywords',
-    'explanation',
-  ],
-} as const;
+/** Modèles mis en concurrence à chaque requête (le plus rapide gagne). */
+export const GEMINI_RACE_MODELS = ['gemini-2.5-flash', 'gemini-3.8-flash'] as const;
+/** Délai GLOBAL de la course (les deux requêtes partagent ce délai). */
+export const GEMINI_RACE_TIMEOUT_MS = 12_000;
+/** Nombre maximal de noms de catégories envoyés à Gemini. */
+const MAX_PROMPT_CATEGORIES = 60;
+
+const GENERATION_CONFIG = { responseMimeType: 'application/json', maxOutputTokens: 350, temperature: 0.2 } as const;
+
+/**
+ * Raisonnement désactivé (sinon il consomme les 350 jetons et retarde la réponse) :
+ * `thinkingBudget: 0` pour la famille 2.x, `thinkingLevel: 'minimal'` pour Gemini 3+
+ * (les deux paramètres ne doivent jamais être envoyés ensemble).
+ */
+const thinkingConfig = (model: string) => (/^gemini-[12]\./.test(model) ? { thinkingBudget: 0 } : { thinkingLevel: 'minimal' });
 
 interface GeminiResponse {
   candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
@@ -266,18 +101,13 @@ interface GeminiResponse {
   error?: { message?: string; status?: string };
 }
 
-/** POST generateContent ; renvoie le texte de la première réponse. */
-async function generate(model: string, rawKey: string, body: unknown, signal?: AbortSignal): Promise<string> {
-  const apiKey = cleanApiKey(rawKey);
-  const timeout = createTimeoutSignal(TIMEOUT_MS, signal);
+/** POST generateContent ; renvoie le texte (éventuellement vide) de la première réponse HTTP 200. */
+async function generate(model: string, apiKey: string, body: object, signal: AbortSignal, didTimeout: () => boolean): Promise<string> {
   try {
     const response = await fetch(generateUrl(model), {
       method: 'POST',
-      signal: timeout.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
+      signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: JSON.stringify(body),
     });
     const data = (await response.json().catch(() => ({}))) as GeminiResponse;
@@ -288,26 +118,210 @@ async function generate(model: string, rawKey: string, body: unknown, signal?: A
       if (response.status === 429) throw new NetworkError('http', `Quota IA atteint (HTTP 429)${detail}`, 429);
       throw new NetworkError('http', `IA indisponible (HTTP ${response.status})${detail}`, response.status);
     }
-    if (data.promptFeedback?.blockReason) throw new NetworkError('parse', `Demande bloquée par l'IA (${data.promptFeedback.blockReason}).`);
-    const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
-    if (!text.trim()) throw new NetworkError('parse', "Réponse vide de l'IA.");
-    return text;
+    if (data.promptFeedback?.blockReason) throw new NetworkError('parse', `Demande bloquée par l'IA (${data.promptFeedback.blockReason}).`, 200);
+    return data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
   } catch (error) {
-    throw toNetworkError(error, timeout.didTimeout(), !!signal?.aborted);
-  } finally {
-    timeout.cleanup();
+    throw toNetworkError(error, didTimeout(), signal.aborted);
   }
 }
 
+export interface GeminiRequest {
+  /** Consigne système (optionnelle, courte). */
+  system?: string;
+  /** Texte envoyé comme message utilisateur. */
+  user: string;
+  /** Schéma de sortie (structured output), optionnel. */
+  schema?: object;
+}
+
+export interface GeminiRaceWin<T> {
+  model: string;
+  value: T;
+  /** Temps réel entre le lancement de la course et la réponse gagnante. */
+  latencyMs: number;
+}
+
+/** Erreur unique, la plus parlante, à partir des échecs de chaque modèle. */
+function raceError(errors: unknown[], timedOut: boolean): NetworkError {
+  const all = errors.map((e, i) => ({ model: GEMINI_RACE_MODELS[i], error: toNetworkError(e, false, false) }));
+  const auth = all.find((e) => e.error.code === 'auth');
+  if (auth) return new NetworkError('auth', `${auth.model} : ${auth.error.message}`, auth.error.status);
+  if (timedOut) {
+    return new NetworkError('timeout', `Aucune réponse de ${GEMINI_RACE_MODELS.join(' ni de ')} en ${GEMINI_RACE_TIMEOUT_MS / 1000} s.`);
+  }
+  const main = all.find((e) => e.error.status !== undefined) ?? all[0];
+  const message = all.map((e) => `${e.model} : ${e.error.message}`).join(' · ');
+  return new NetworkError(main?.error.code ?? 'network', message || 'Gemini injoignable.', main?.error.status);
+}
+
+/**
+ * Course parallèle `gemini-2.5-flash` / `gemini-3.8-flash` (`Promise.any`) : la
+ * première réponse HTTP 200 que `parse` accepte gagne, et l'autre requête est
+ * annulée immédiatement (AbortController partagé). Délai global : 12 s.
+ * Rejette avec une `NetworkError` si les deux échouent (ou si `signal` annule).
+ */
+export async function raceGemini<T>(
+  rawKey: string,
+  request: GeminiRequest,
+  parse: (text: string) => T,
+  signal?: AbortSignal,
+): Promise<GeminiRaceWin<T>> {
+  const apiKey = cleanApiKey(rawKey);
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, GEMINI_RACE_TIMEOUT_MS);
+  const onExternalAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  signal?.addEventListener('abort', onExternalAbort);
+  const started = Date.now();
+
+  const run = async (model: string): Promise<GeminiRaceWin<T>> => {
+    const body = {
+      ...(request.system ? { systemInstruction: { parts: [{ text: request.system }] } } : {}),
+      contents: [{ role: 'user', parts: [{ text: request.user }] }],
+      generationConfig: {
+        ...GENERATION_CONFIG,
+        ...(request.schema ? { responseSchema: request.schema } : {}),
+        thinkingConfig: thinkingConfig(model),
+      },
+    };
+    const text = await generate(model, apiKey, body, controller.signal, () => timedOut);
+    const value = parse(text); // Réponse inexploitable : ce modèle perd, l'autre peut encore gagner.
+    const latencyMs = Date.now() - started;
+    controller.abort(); // Gagnant : la requête concurrente est annulée tout de suite.
+    return { model, value, latencyMs };
+  };
+
+  try {
+    return await Promise.any(GEMINI_RACE_MODELS.map(run));
+  } catch (error) {
+    if (signal?.aborted) throw new NetworkError('aborted', 'Requête annulée.');
+    const errors = (error as { errors?: unknown[] } | null)?.errors ?? [error];
+    throw raceError(errors, timedOut);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+// --- Prompt minimal ----------------------------------------------------------------------
+
+/** Nom de catégorie disponible et nombre de titres / chaînes qu'elle contient. */
+export interface AiCategoryHint {
+  name: string;
+  count: number;
+}
+
+let categoryHints: AiCategoryHint[] = [];
+
+/** Catégories du catalogue autorisé (fournies par l'écran de recherche) : comptées et dédoublonnées. */
+export function setAiCategoryNames(names: Iterable<string>) {
+  const counts = new Map<string, number>();
+  for (const raw of names) {
+    const name = raw.trim();
+    if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  categoryHints = [...counts].map(([name, count]) => ({ name, count }));
+}
+
+const normalize = (s: string) =>
+  s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+/** Au plus 60 catégories : celles qui partagent un mot avec la demande d'abord, puis les plus fournies. */
+export function pickPromptCategories(query: string, hints: readonly AiCategoryHint[] = categoryHints): string[] {
+  if (hints.length <= MAX_PROMPT_CATEGORIES) return hints.map((h) => h.name);
+  const words = normalize(query)
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3);
+  const score = (name: string) => {
+    const n = normalize(name);
+    return words.reduce((acc, w) => acc + (n.includes(w) ? 1 : 0), 0);
+  };
+  return hints
+    .map((h) => ({ name: h.name, count: h.count, score: score(h.name) }))
+    .sort((a, b) => b.score - a.score || b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, MAX_PROMPT_CATEGORIES)
+    .map((h) => h.name);
+}
+
+const LANGUAGES = ['ar', 'fr', 'en', 'es', 'tr', 'ko', 'ja', 'hi'] as const;
+
+/** Schéma de sortie compact (aussi rappelé dans le prompt). */
+const RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    contentType: { type: 'STRING', enum: ['all', 'movie', 'series', 'live'] },
+    genres: { type: 'ARRAY', items: { type: 'STRING', enum: [...AI_GENRES] } },
+    excludedGenres: { type: 'ARRAY', items: { type: 'STRING', enum: [...AI_GENRES] } },
+    keywords: { type: 'ARRAY', items: { type: 'STRING' } },
+    actor: { type: 'STRING', nullable: true },
+    language: { type: 'STRING', nullable: true, enum: [...LANGUAGES] },
+    minYear: { type: 'INTEGER', nullable: true },
+    minRating: { type: 'NUMBER', nullable: true },
+    sortBy: { type: 'STRING', enum: [...AI_SORT_BY] },
+  },
+  required: ['contentType', 'genres', 'excludedGenres', 'keywords', 'sortBy'],
+  propertyOrdering: ['contentType', 'genres', 'excludedGenres', 'keywords', 'actor', 'language', 'minYear', 'minRating', 'sortBy'],
+} as const;
+
+const SCHEMA_HINT = `{"contentType":"all|movie|series|live","genres":[${AI_GENRES.join('|')}],"excludedGenres":[…],"keywords":[mots-clés FR+EN du sujet ou du titre],"actor":string|null,"language":"${LANGUAGES.join('|')}"|null,"minYear":int|null,"minRating":0-10|null,"sortBy":"${AI_SORT_BY.join('|')}"}`;
+
+const SYSTEM_PROMPT =
+  'Convertis la demande en filtres JSON pour un catalogue IPTV (films, séries, chaînes en direct). ' +
+  "N'invente aucun critère : null ou [] si absent. Négations (sans, pas de) → excludedGenres.";
+
+function buildPrompt(query: string): string {
+  const categories = pickPromptCategories(query);
+  return [
+    `Demande : ${query}`,
+    categories.length ? `Catégories : ${categories.join(' | ')}` : '',
+    `Schéma : ${SCHEMA_HINT}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 function parseJson(text: string): unknown {
+  if (!text.trim()) throw new NetworkError('parse', "Réponse vide de l'IA.", 200);
   const cleaned = text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '');
   try {
     return JSON.parse(cleaned);
   } catch {
     const object = /\{[\s\S]*\}/.exec(cleaned);
     if (object) return JSON.parse(object[0]);
-    throw new NetworkError('parse', "Réponse IA illisible (JSON attendu).");
+    throw new NetworkError('parse', 'Réponse IA illisible (JSON attendu).', 200);
   }
+}
+
+/** Réponse compacte de Gemini → filtres ; les critères hors schéma viennent du parseur local. */
+function toFilters(raw: unknown, query: string): AiFilters {
+  if (!raw || typeof raw !== 'object') throw new NetworkError('parse', 'Réponse IA illisible (objet JSON attendu).', 200);
+  const o = raw as Record<string, unknown>;
+  const local = parseNaturalQuery(query);
+  const filters = sanitizeAiFilters({
+    contentType: o.contentType,
+    includeGenres: o.genres,
+    excludeGenres: o.excludedGenres,
+    searchTerms: o.keywords,
+    actorName: o.actor,
+    language: o.language,
+    yearMin: o.minYear,
+    minRating: o.minRating,
+    sortBy: o.sortBy,
+    yearMax: local.yearMax,
+    maxDurationMinutes: local.maxDurationMinutes,
+    epgKeywords: local.epgKeywords,
+    titleKeywords: local.titleKeywords,
+    themes: local.themes,
+    tmdbKeywordQueries: local.tmdbKeywordQueries,
+  });
+  return completeThemes(filters);
 }
 
 export interface AiInterpretation {
@@ -320,44 +334,30 @@ export interface AiInterpretation {
 }
 
 /**
- * Traduit une phrase en filtres : Gemini (avec repli de modèle), sinon parseur
- * local. Ne rejette jamais (sauf annulation).
+ * Traduit une phrase en filtres : course Gemini, sinon parseur local.
+ * Ne rejette jamais (sauf annulation).
  */
 export async function interpretQuery(query: string, signal?: AbortSignal): Promise<AiInterpretation> {
   const text = query.trim();
   const { key } = await resolveKey();
   if (!key) return { filters: parseNaturalQuery(text), source: 'local', warning: 'aucune clé IA configurée' };
-  const body = {
-    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-    contents: [{ role: 'user', parts: [{ text }] }],
-    generationConfig: {
-      temperature: 0,
-      responseMimeType: 'application/json',
-      responseSchema: RESPONSE_SCHEMA,
-    },
-  };
-
-  let lastError = 'IA injoignable.';
-  for (const model of await modelOrder(key)) {
-    try {
-      const raw = sanitizeAiFilters(parseJson(await generate(model, key, body, signal)));
-      // Thème oublié par l'IA mais reconnu par le dictionnaire local (religion, espace…) : on le garde.
-      const filters = completeThemes(raw.themes.length ? raw : { ...raw, themes: parseNaturalQuery(text).themes });
-      if (isEmptyFilters(filters)) {
-        // Rien d'exploitable : le parseur local tente sa chance.
-        const local = parseNaturalQuery(text);
-        if (!isEmptyFilters(local)) return { filters: local, source: 'local', warning: "L'IA n'a extrait aucun critère." };
-      }
-      return { filters, source: 'gemini', model };
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      noteFailure(model, error);
-      lastError = `${model} : ${error instanceof Error ? error.message : String(error)}`;
-      // Clé refusée : inutile d'essayer l'autre modèle.
-      if (error instanceof NetworkError && error.code === 'auth') break;
+  try {
+    const { model, value: filters } = await raceGemini(
+      key,
+      { system: SYSTEM_PROMPT, user: buildPrompt(text), schema: RESPONSE_SCHEMA },
+      (raw) => toFilters(parseJson(raw), text),
+      signal,
+    );
+    if (isEmptyFilters(filters)) {
+      // Rien d'exploitable : le parseur local tente sa chance.
+      const local = parseNaturalQuery(text);
+      if (!isEmptyFilters(local)) return { filters: local, source: 'local', warning: "L'IA n'a extrait aucun critère." };
     }
+    return { filters, source: 'gemini', model };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return { filters: parseNaturalQuery(text), source: 'local', warning: error instanceof Error ? error.message : String(error) };
   }
-  return { filters: parseNaturalQuery(text), source: 'local', warning: lastError };
 }
 
 export interface AiKeyTestResult {
@@ -370,37 +370,20 @@ export interface AiKeyTestResult {
 }
 
 /**
- * Test minimal (« Réponds OK ») d'une clé (ou de la clé active) : vraie requête
- * generateContent, statut exact renvoyé (« Succès 200 » ou détail HTTP).
+ * « Tester la connexion Gemini » : même course parallèle que la recherche
+ * (`gemini-2.5-flash` / `gemini-3.8-flash`, 12 s) ; affiche le modèle gagnant
+ * et son temps de réponse réel, sinon le statut HTTP exact.
  */
 export async function testAiKey(candidate?: string): Promise<AiKeyTestResult> {
   const key = cleanApiKey(candidate) || (await resolveKey()).key;
   if (!key) return { ok: false, message: 'Aucune clé détectée (secret vide au build et aucune clé saisie sur l’appareil).' };
-  const body = {
-    contents: [{ role: 'user', parts: [{ text: 'Réponds OK' }] }],
-    generationConfig: { temperature: 0, maxOutputTokens: 64 },
-  };
-  let last: AiKeyTestResult = { ok: false, message: 'Gemini injoignable.' };
-  for (const model of await modelOrder(key)) {
-    const started = Date.now();
-    const success = (): AiKeyTestResult => {
-      failedModels.delete(model);
-      const latencyMs = Date.now() - started;
-      return { ok: true, status: 200, model, latencyMs, message: `Succès 200 · ${model} · ${latencyMs} ms` };
-    };
-    try {
-      await generate(model, key, body);
-      return success();
-    } catch (error) {
-      // Réponse 200 mais texte vide (jetons consommés par le raisonnement) : la clé fonctionne.
-      if (error instanceof NetworkError && error.code === 'parse') return success();
-      noteFailure(model, error);
-      const status = error instanceof NetworkError ? error.status : undefined;
-      const detail = error instanceof Error ? error.message : String(error);
-      last = { ok: false, status, model, message: `${status ? `HTTP ${status}` : 'Sans réponse'} · ${model} · ${detail}` };
-      // Clé refusée : inutile d'essayer un autre modèle.
-      if (error instanceof NetworkError && error.code === 'auth') break;
-    }
+  try {
+    // Toute réponse HTTP 200 prouve que la clé fonctionne (même un texte vide).
+    const { model, latencyMs } = await raceGemini(key, { user: 'Réponds {"ok":true}' }, () => true);
+    return { ok: true, status: 200, model, latencyMs, message: `Succès 200 · ${model} gagne la course · ${latencyMs} ms` };
+  } catch (error) {
+    const status = error instanceof NetworkError ? error.status : undefined;
+    const detail = error instanceof Error ? error.message : String(error);
+    return { ok: false, status, message: `${status ? `HTTP ${status}` : 'Sans réponse'} · ${detail}` };
   }
-  return last;
 }

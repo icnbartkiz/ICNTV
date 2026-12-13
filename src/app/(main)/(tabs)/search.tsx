@@ -13,6 +13,7 @@ import { FilterChipRow, LANGUAGE_OPTIONS, type ChipOption } from '@/components/s
 import { Focusable } from '@/components/Focusable';
 import { KeyboardSafeContainer } from '@/components/ui/KeyboardSafeContainer';
 import { runAiSearch, setAiQuery, setSearchMode, useAiSearchStore, type SearchMode } from '@/services/ai/aiSearchStore';
+import { setAiCategoryNames } from '@/services/ai/aiSearchService';
 import { useVoiceKey } from '@/services/voiceSearch';
 import { PeopleRow } from '@/components/search/PeopleRow';
 import { useActiveProfile } from '@/context/ProfileContext';
@@ -100,6 +101,12 @@ export default function SearchScreen() {
       };
     }, [profile.id]),
   );
+
+  // Noms de catégories du catalogue autorisé : envoyés (60 au plus) à Gemini avec la phrase.
+  useEffect(() => {
+    if (!sources) return;
+    setAiCategoryNames([...sources.channels.map((c) => c.categoryName), ...sources.catalog.items.map((i) => i.categoryName)]);
+  }, [sources]);
 
   // Filtres en ET (type + langue) appliqués AVANT le classement : aucun résultat hors filtre.
   const results = useMemo(
