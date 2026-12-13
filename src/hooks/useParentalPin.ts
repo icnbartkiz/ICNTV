@@ -1,4 +1,4 @@
-import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
+import { useActiveProfile, useProfileActions } from '@/context/ProfileContext';
 import type { usePinPrompt } from './usePinPrompt';
 import { parentalPinStore } from '@/storage/secureStore';
 
@@ -10,7 +10,7 @@ type AskPin = ReturnType<typeof usePinPrompt>['askPin'];
  */
 export function useParentalPin(askPin: AskPin) {
   const profile = useActiveProfile();
-  const { setParentalPin } = useProfiles();
+  const { setParentalPin } = useProfileActions();
 
   const verify = async (subtitle: string, title = 'Code PIN parental'): Promise<boolean> =>
     (await askPin({

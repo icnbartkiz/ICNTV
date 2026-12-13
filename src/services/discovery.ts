@@ -274,8 +274,8 @@ function fromTmdb(item: DiscoveryItem, t: TmdbListItem): DiscoveryItem {
     rating: t.vote_average && t.vote_average > 0 ? Math.round(t.vote_average * 10) / 10 : item.rating,
     genres: genres.length > 0 ? genres : item.genres,
     overview: t.overview || item.overview,
-    backdrop: tmdbImage(t.backdrop_path, 'w1280') ?? item.backdrop,
-    poster: tmdbImage(t.poster_path, 'w500') ?? item.poster,
+    backdrop: tmdbImage(t.backdrop_path, 'w780') ?? item.backdrop,
+    poster: tmdbImage(t.poster_path, 'w342') ?? item.poster,
     tmdbId: t.id,
     moods: genres.length > 0 ? moodsOf(genres, item.categoryName) : item.moods,
   };

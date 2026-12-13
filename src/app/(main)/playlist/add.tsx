@@ -367,7 +367,7 @@ function M3UForm({ prefill, sharing }: FormProps) {
         { type: 'm3u', url: url.trim() },
         sharing,
       );
-      primeM3UCache(id, result); // évite un second téléchargement à l'ouverture
+      primeM3UCache(id, result, url.trim()); // évite un second téléchargement (session et prochains lancements)
       goBack();
     } catch (e) {
       setError(errorMessage(e));

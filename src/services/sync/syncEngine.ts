@@ -45,6 +45,7 @@ import {
 } from '@/storage/progressRepository';
 import { parentalPinStore, playlistSecretStore, profilePinStore } from '@/storage/secureStore';
 import type { LibraryItem, Playlist, PlaylistSecret, Profile } from '@/types/models';
+import { whenSecondaryAllowed } from '@/services/playbackPriority';
 
 // --- Modèle du document foyer -----------------------------------------------------------
 
@@ -533,6 +534,8 @@ export function syncNow(): Promise<void> {
 }
 
 async function runOnce() {
+  // Démarrage d'une vidéo : la synchronisation attend la fin de la fenêtre de priorité.
+  await whenSecondaryAllowed();
   const config = await getSupabaseConfig();
   let state = await readState();
   setStatus({ configured: !!config, code: state?.code ?? null, lastSyncAt: state?.lastSyncAt ?? null });
@@ -643,6 +646,7 @@ export function flushProgressSoon() {
   progressTimer = setTimeout(() => {
     progressTimer = null;
     void (async () => {
+      await whenSecondaryAllowed();
       const state = await readState();
       if (!state || !(await getSupabaseConfig())) return;
       try {

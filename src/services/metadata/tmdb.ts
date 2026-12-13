@@ -4,6 +4,7 @@
  */
 import { createTimeoutSignal, NetworkError, toNetworkError } from '../http';
 import { tmdbKeyStore } from '@/storage/secureStore';
+import { whenSecondaryAllowed } from '../playbackPriority';
 
 const API = 'https://api.themoviedb.org/3';
 const IMAGE = 'https://image.tmdb.org/t/p';
@@ -175,6 +176,8 @@ async function request<T>(
   if (hit && Date.now() - hit.at < TTL_MS) return hit.promise as Promise<T>;
 
   const promise = (async () => {
+    // Lecture vidéo en démarrage : l'enrichissement TMDB attend la fin de la fenêtre de priorité.
+    await whenSecondaryAllowed();
     const timeout = createTimeoutSignal(15_000);
     try {
       const response = await fetch(url, {

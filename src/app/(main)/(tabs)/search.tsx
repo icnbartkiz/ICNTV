@@ -217,7 +217,7 @@ export default function SearchScreen() {
           <ScrollView style={styles.results} contentContainerStyle={styles.resultsContent} keyboardShouldPersistTaps="handled">
             {sections.map((s) => (
               <View key={s.key} style={isTV ? styles.sectionTV : undefined}>
-                <MediaRow title={s.title} cards={s.cards} variant={s.variant} isTV={isTV} />
+                <MediaRow rowKey={s.key} title={s.title} cards={s.cards} variant={s.variant} isTV={isTV} />
               </View>
             ))}
             {people.length > 0 ? (

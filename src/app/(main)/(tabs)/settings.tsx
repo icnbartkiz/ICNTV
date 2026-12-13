@@ -8,7 +8,7 @@ import { AiKeySection } from '@/components/settings/AiKeySection';
 import { PlaybackSection } from '@/components/settings/PlaybackSection';
 import { SyncSection } from '@/components/settings/SyncSection';
 import { VpnSection } from '@/components/settings/VpnSection';
-import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
+import { useActiveProfile, useProfileActions } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { useParentalPin } from '@/hooks/useParentalPin';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
@@ -17,7 +17,7 @@ import { colors } from '@/theme';
 
 export default function SettingsScreen() {
   const profile = useActiveProfile();
-  const { signOut } = useProfiles();
+  const { signOut } = useProfileActions();
   const { isTV } = useDeviceType();
   const { askPin, pinPrompt } = usePinPrompt();
   const parentalPin = useParentalPin(askPin);

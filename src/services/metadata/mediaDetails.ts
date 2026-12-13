@@ -140,7 +140,7 @@ function mergeTmdb(base: MediaDetails, tmdb: TmdbMovie | TmdbTv): MediaDetails {
     genres: tmdb.genres.length > 0 ? tmdb.genres.map((g) => g.name) : base.genres,
     overview: tmdb.overview || base.overview,
     poster: tmdbImage(tmdb.poster_path, 'w500') ?? base.poster,
-    backdrop: tmdbImage(tmdb.backdrop_path, 'w1280') ?? base.backdrop,
+    backdrop: tmdbImage(tmdb.backdrop_path, 'w780') ?? base.backdrop,
     cast: cast.length > 0 ? cast : base.cast,
     directors: directors.length > 0 ? directors : base.directors,
     trailerYoutubeId: pickTrailer(tmdb.videos?.results) ?? base.trailerYoutubeId,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { useEventListener } from 'expo';
-import { useVideoPlayer, type VideoPlayer, type VideoSource } from 'expo-video';
+import { useVideoPlayer, type BufferOptions, type VideoPlayer, type VideoSource } from 'expo-video';
 
 import {
   bestCompatibleTrack,
@@ -23,6 +23,7 @@ import {
   sizeForHeight,
 } from '@/services/player/adaptiveBitrateService';
 import { applyLiveFormat } from '@/services/playback';
+import { holdSecondaryWork } from '@/services/playbackPriority';
 import { getDeviceSettings, useDeviceSettings } from '@/storage/deviceSettings';
 
 /**
@@ -53,24 +54,29 @@ export function buildVideoSource(uri: string, title?: string, agentIndex = 0): V
 }
 
 /**
- * Tampon Android (ExoPlayer) : démarrage quasi immédiat, gros tampon constitué ensuite.
+ * Tampon Android (ExoPlayer) : démarrage dès 1 s de vidéo reçue, gros tampon constitué ensuite.
  *
- * Cible souhaitée : `minBufferMs` 15 000 / `maxBufferMs` 50 000 / `bufferForPlaybackMs` 1 200 /
- * `bufferForPlaybackAfterRebufferMs` 2 500 / `backBufferDurationMs` 10 000. expo-video 58
- * n'expose que ces réglages (voir `VideoPlayerLoadControl.kt`), d'où l'équivalent le plus proche :
- * - `preferredForwardBufferDuration` : `minBufferMs` = `maxBufferMs` = 50 s (chargement continu
- *   jusqu'à 50 s d'avance) ;
- * - `minBufferForPlayback` : `bufferForPlaybackMs` ET `bufferForPlaybackAfterRebufferMs` = 1,2 s
- *   (pas de valeur distincte après coupure) ; `backBufferDurationMs` non réglable (0 par défaut) ;
- * - plafond mémoire de 100 Mo : 50 s de 4K (~40 Mb/s) dépasseraient 250 Mo et satureraient la RAM
+ * Cible : `bufferForPlaybackMs` 1 000 / `bufferForPlaybackAfterRebufferMs` 2 000 /
+ * `minBufferMs` 12 000 / `maxBufferMs` 45 000. expo-video 58 n'expose que les réglages
+ * ci-dessous (voir `VideoPlayerLoadControl.kt`), d'où l'équivalent le plus proche :
+ * - `preferredForwardBufferDuration` : `minBufferMs` = `maxBufferMs` = 45 s (chargement continu
+ *   jusqu'à 45 s d'avance ; pas de seuil bas distinct de 12 s) ;
+ * - `minBufferForPlayback` : `bufferForPlaybackMs` ET `bufferForPlaybackAfterRebufferMs` = 1 s
+ *   (pas de valeur distincte après coupure) ;
+ * - plafond mémoire de 100 Mo : 45 s de 4K (~40 Mb/s) dépasseraient 220 Mo et satureraient la RAM
  *   des box Android TV ; le tampon s'arrête au premier des deux seuils (durée ou taille).
+ * iOS : `waitsToMinimizeStalling: false` (lecture immédiate, équivalent
+ * `automaticallyWaitsToMinimizeStalling = false`).
  */
-const STARTUP_BUFFER = {
-  preferredForwardBufferDuration: 50,
-  minBufferForPlayback: 1.2,
-  maxBufferBytes: 100 * 1024 * 1024,
-  prioritizeTimeOverSizeThreshold: false,
-};
+const STARTUP_BUFFER: BufferOptions =
+  Platform.OS === 'android'
+    ? {
+        preferredForwardBufferDuration: 45,
+        minBufferForPlayback: 1,
+        maxBufferBytes: 100 * 1024 * 1024,
+        prioritizeTimeOverSizeThreshold: false,
+      }
+    : { waitsToMinimizeStalling: false };
 
 /** Positionne la lecture (le lecteur natif se pilote par affectation). */
 const seekTo = (player: VideoPlayer, seconds: number) => {
@@ -119,7 +125,7 @@ export function useStreamPlayer(
 ) {
   const player = useVideoPlayer(null, (p) => {
     p.timeUpdateEventInterval = 1;
-    if (Platform.OS === 'android') p.bufferOptions = STARTUP_BUFFER;
+    p.bufferOptions = STARTUP_BUFFER;
   });
   const settings = useDeviceSettings();
   const [notice, setNotice] = useState<PlayerNotice | null>(null);
@@ -199,6 +205,11 @@ export function useStreamPlayer(
       void player.replaceAsync(null);
       return;
     }
+    // Priorité au flux : TMDB, EPG, synchro et rafraîchissements attendent 3 s.
+    holdSecondaryWork();
+    // Ancien flux coupé tout de suite (pas de son ni de téléchargement en double pendant le
+    // changement) ; `replaceAsync` réutilise ensuite le même lecteur natif : aucune fuite.
+    if (s.url) player.pause();
     const prefs = getDeviceSettings();
     const preferHls = adaptive && prefs.videoQuality === 'auto' && prefs.liveFormat === 'auto' && !s.hlsRefused.has(uri);
     const url = preferHls ? applyLiveFormat(uri, 'm3u8') : uri;

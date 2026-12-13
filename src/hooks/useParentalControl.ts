@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 
-import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
+import { useActiveProfile, useProfileActions } from '@/context/ProfileContext';
 import { useParentalPin } from './useParentalPin';
 import type { usePinPrompt } from './usePinPrompt';
 import {
@@ -35,7 +35,7 @@ type AskPin = ReturnType<typeof usePinPrompt>['askPin'];
  */
 export function useParentalControl(playlistId: string, askPin: AskPin, options: { onRelock?: () => void } = {}) {
   const profile = useActiveProfile();
-  const { setParentalPin } = useProfiles();
+  const { setParentalPin } = useProfileActions();
   const pin = useParentalPin(askPin);
   const [overrides, setOverrides] = useState<CategoryLockOverrides | null>(null);
 

@@ -2,7 +2,7 @@ import { View } from 'react-native';
 import { Stack, usePathname } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useProfiles } from '@/context/ProfileContext';
+import { useHasActiveProfile } from '@/context/ProfileContext';
 import { CastMiniBar } from '@/components/cast/CastDeviceModal';
 import { useCastReceiver } from '@/hooks/useCastReceiver';
 import { colors } from '@/theme';
@@ -14,12 +14,12 @@ import { colors } from '@/theme';
  * où le profil vient d'être retiré.
  */
 export default function MainLayout() {
-  const { activeProfile } = useProfiles();
+  const hasProfile = useHasActiveProfile();
   // Android TV : lecture envoyée depuis un téléphone du foyer (📡 Caster).
   useCastReceiver();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
-  if (!activeProfile) return null;
+  if (!hasProfile) return null;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>

@@ -24,12 +24,14 @@ export interface RowCard {
 }
 
 interface MediaRowProps {
+  /** Identifiant de la ligne, renvoyé à `onRowFocus` (callback stable côté écran). */
+  rowKey: string;
   title: string;
   cards: RowCard[];
   variant: 'poster' | 'landscape';
   isTV: boolean;
-  /** Une carte de la ligne reçoit le focus : la page centre la ligne. */
-  onRowFocus?: () => void;
+  /** Une carte de la ligne reçoit le focus : la page centre la ligne. Identité stable attendue. */
+  onRowFocus?: (rowKey: string) => void;
 }
 
 const SIZES = {
@@ -45,7 +47,7 @@ const META_DELAY_MS = 600;
  * horizontalement, zoomée avec halo (FocusableCard) et ses métadonnées
  * s'affichent sous le titre de la ligne.
  */
-export const MediaRow = memo(function MediaRow({ title, cards, variant, isTV, onRowFocus }: MediaRowProps) {
+export const MediaRow = memo(function MediaRow({ rowKey, title, cards, variant, isTV, onRowFocus }: MediaRowProps) {
   const listRef = useRef<FlatList<RowCard>>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [extraMeta, setExtraMeta] = useState<Record<string, string>>({});
@@ -75,7 +77,7 @@ export const MediaRow = memo(function MediaRow({ title, cards, variant, isTV, on
 
   const onCardFocus = (index: number, key: string) => {
     setFocusedKey(key);
-    onRowFocus?.();
+    onRowFocus?.(rowKey);
     if (isTV) listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true });
   };
 
@@ -116,6 +118,7 @@ export const MediaRow = memo(function MediaRow({ title, cards, variant, isTV, on
             subtitle={item.subtitle}
             imageUri={item.image}
             imageFit={item.imageFit}
+            imageSize={variant === 'landscape' ? 'backdrop' : 'poster'}
             badge={item.badge}
             rating={item.rating}
             progress={item.progress}

@@ -11,6 +11,7 @@ import { deleteCachedGuide, readCachedGuide, writeCachedGuide } from './epgCache
 import { fetchAndParseXmltv, normalizeChannelName, type XmltvGuide } from './xmltvParser';
 import { getXtreamClient, loadM3U } from '../catalog';
 import type { CatalogItem, EpgProgramme, Playlist } from '@/types/models';
+import { whenSecondaryAllowed } from '@/services/playbackPriority';
 
 const XTREAM_TTL_MS = 15 * 60_000;
 const MAX_CONCURRENT_REQUESTS = 4;
@@ -67,6 +68,7 @@ export function loadXmltvGuide(
     pending = (async () => {
       const cached = await readCachedGuide(playlist.id, url);
       if (cached) return cached.guide;
+      await whenSecondaryAllowed();
       const guide = await fetchAndParseXmltv(url, {
         ...(await wantedChannels(playlist)),
         onProgress: options.onProgress,
@@ -115,6 +117,8 @@ async function withConcurrencyLimit<T>(task: () => Promise<T>): Promise<T> {
   }
   running++;
   try {
+    // Démarrage d'une vidéo : le guide attend la fin de la fenêtre de priorité.
+    await whenSecondaryAllowed();
     return await task();
   } finally {
     running--;

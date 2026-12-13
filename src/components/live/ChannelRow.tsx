@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 
 import { Focusable } from '@/components/Focusable';
@@ -81,7 +81,7 @@ export const ChannelRow = memo(function ChannelRow({
           contentFit="contain"
           recyclingKey={item.id}
           cachePolicy="memory-disk"
-          transition={120}
+          transition={Platform.isTV ? 0 : 120}
         />
       ) : (
         <View style={[styles.logo, styles.logoPlaceholder]}>

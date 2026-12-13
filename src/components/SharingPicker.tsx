@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Focusable } from './Focusable';
 import { ProfileAvatar } from './ProfileAvatar';
 import { ToggleRow } from './ToggleRow';
-import { useProfiles } from '@/context/ProfileContext';
+import { useProfileList } from '@/context/ProfileContext';
 import { colors } from '@/theme';
 import type { PlaylistSharing } from '@/types/models';
 
@@ -19,7 +19,7 @@ interface SharingPickerProps {
  * profils autorisés en plus du créateur.
  */
 export function SharingPicker({ value, onChange, ownerProfileId }: SharingPickerProps) {
-  const { profiles } = useProfiles();
+  const profiles = useProfileList();
   const others = profiles.filter((p) => p.id !== ownerProfileId);
   const shareAll = value === 'all';
   const selected = new Set(shareAll ? [] : value);

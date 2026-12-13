@@ -18,9 +18,10 @@ import { VpnBadge } from '@/components/VpnBadge';
 import { HeroBanner } from '@/components/home/HeroBanner';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
 import { SurpriseModal } from '@/components/home/SurpriseModal';
-import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
+import { useActiveProfile, useProfileActions } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { useHomeFeed } from '@/hooks/useHomeFeed';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useVpnStatus } from '@/hooks/useVpnStatus';
 import { setSearchMode } from '@/services/ai/aiSearchStore';
 import { getDetails, type DiscoveryItem, type Suggestion } from '@/services/discovery';
@@ -45,7 +46,7 @@ type Section = { key: string; title: string; variant: 'poster' | 'landscape'; ca
  */
 export default function HomeScreen() {
   const profile = useActiveProfile();
-  const { signOut } = useProfiles();
+  const { signOut } = useProfileActions();
   const { isTV, height } = useDeviceType();
   const insets = useSafeAreaInsets();
   const vpn = useVpnStatus();
@@ -120,7 +121,7 @@ export default function HomeScreen() {
     [profile.id, reloadLibrary],
   );
 
-  const play = (d: DiscoveryItem) => {
+  const play = useStableCallback((d: DiscoveryItem) => {
     if (d.kind === 'vod') {
       playNow(d, null, library.progress);
       return;
@@ -128,7 +129,9 @@ export default function HomeScreen() {
     void getDetails(d)
       .catch(() => null)
       .then((details) => playNow(d, details, library.progress));
-  };
+  });
+  const toggleListAction = useStableCallback((d: DiscoveryItem) => void toggleList(d));
+  const openSurprise = useCallback(() => setSurpriseOpen(true), []);
 
   const launchSuggestion = (s: Suggestion) => {
     setSurpriseOpen(false);
@@ -323,8 +326,8 @@ export default function HomeScreen() {
             inList={inList}
             onPlay={play}
             onInfo={openDetail}
-            onToggleList={(d) => void toggleList(d)}
-            onSurprise={() => setSurpriseOpen(true)}
+            onToggleList={toggleListAction}
+            onSurprise={openSurprise}
             onFocusHero={scrollToTop}
             takeInitialFocus={initialFocus}
           />
@@ -357,11 +360,12 @@ export default function HomeScreen() {
           rowWrapper(
             s.key,
             <MediaRow
+              rowKey={s.key}
               title={s.title}
               cards={s.cards}
               variant={s.variant}
               isTV={isTV}
-              onRowFocus={() => scrollToRow(s.key)}
+              onRowFocus={scrollToRow}
             />,
           ),
         )}

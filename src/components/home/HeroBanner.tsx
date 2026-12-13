@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { memo, useEffect, useState } from 'react';
+import { Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { Button } from '@/components/Button';
 import type { DiscoveryItem } from '@/services/discovery';
 import { colors } from '@/theme';
+import { optimizeImageUrl } from '@/utils/imageUrl';
 import { formatDuration } from '@/utils/mediaTitle';
 
 const AUTOPLAY_MS = 8000;
@@ -32,8 +33,12 @@ interface HeroBannerProps {
   takeInitialFocus?: boolean;
 }
 
-/** Bannière vedette plein écran : backdrop HD, dégradé cinéma, actions immédiates. */
-export function HeroBanner({
+/**
+ * Bannière vedette plein écran : backdrop (w780), dégradé cinéma, actions
+ * immédiates. Mémoïsée : la navigation D-Pad dans les lignes de l'accueil ne la
+ * redessine pas (callbacks stables fournis par l'écran).
+ */
+export const HeroBanner = memo(function HeroBanner({
   slides,
   source,
   isTV,
@@ -83,7 +88,7 @@ export function HeroBanner({
   ].filter(Boolean);
   const label =
     source === 'trending' ? `🔥 TENDANCE N°${(index % count) + 1}` : '✨ NOUVEAUTÉ DANS VOTRE CATALOGUE';
-  const image = current.backdrop ?? current.poster;
+  const image = current.backdrop ? optimizeImageUrl(current.backdrop, 'backdrop') : optimizeImageUrl(current.poster, 'poster');
 
   return (
     <View style={[styles.root, { height }]}>
@@ -94,7 +99,7 @@ export function HeroBanner({
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             contentPosition="top"
-            transition={300}
+            transition={Platform.isTV ? 0 : 300}
             cachePolicy="memory-disk"
             // Affiche seule (pas de backdrop) : floutée en fond.
             blurRadius={current.backdrop ? 0 : 24}
@@ -174,7 +179,7 @@ export function HeroBanner({
       ) : null}
     </View>
   );
-}
+});
 
 function HeroButton({
   label,

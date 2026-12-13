@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Focusable } from '@/components/Focusable';
 import { ProfileAvatar } from '@/components/ProfileAvatar';
-import { useProfiles } from '@/context/ProfileContext';
+import { useActiveProfileOrNull, useProfileActions } from '@/context/ProfileContext';
 import { colors } from '@/theme';
 
 export type TabName = 'home' | 'search' | 'live' | 'movies' | 'series' | 'playlists' | 'settings';
@@ -49,7 +49,8 @@ interface AppNavBarProps extends Omit<BottomTabBarProps, 'insets'> {
  * « Appuyez encore pour quitter ».
  */
 export function AppNavBar({ state, emitter, navigateToTab, isTV, active }: AppNavBarProps) {
-  const { activeProfile, signOut } = useProfiles();
+  const activeProfile = useActiveProfileOrNull();
+  const { signOut } = useProfileActions();
   // Encoche / barre de gestes ou boutons système Android (edge-to-edge).
   const insets = useSafeAreaInsets();
   const current = state.routes[state.index]?.name as TabName;

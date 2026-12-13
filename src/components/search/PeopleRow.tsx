@@ -16,6 +16,10 @@ interface PeopleRowProps {
 /** Carrousel « 🎭 Acteurs & Réalisateurs » : portrait rond, nom, œuvres connues. */
 export function PeopleRow({ title, people, isTV, onPress }: PeopleRowProps) {
   const size = isTV ? 120 : 88;
+  // Cartes de largeur fixe (photo + marges) : `getItemLayout` sans mesure.
+  const cardW = size + 28;
+  const gap = isTV ? 18 : 12;
+  const pad = isTV ? 64 : 16;
   return (
     <View style={styles.root}>
       <Text style={[styles.title, isTV && styles.titleTV]}>{title}</Text>
@@ -24,6 +28,7 @@ export function PeopleRow({ title, people, isTV, onPress }: PeopleRowProps) {
         {...LIST_PERFORMANCE}
         data={people}
         keyExtractor={(p) => String(p.id)}
+        getItemLayout={(_, index) => ({ length: cardW + gap, offset: pad + (cardW + gap) * index, index })}
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={[styles.list, isTV && styles.listTV]}
         renderItem={({ item: p }) => {

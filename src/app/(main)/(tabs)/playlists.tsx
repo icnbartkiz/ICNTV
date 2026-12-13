@@ -6,7 +6,7 @@ import { Button } from '@/components/Button';
 import { Focusable } from '@/components/Focusable';
 import { Screen, TAB_EDGES } from '@/components/Screen';
 import { LoadingView } from '@/components/StateViews';
-import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
+import { useActiveProfile, useProfileList } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { describeSharing, listPlaylists } from '@/storage/playlistRepository';
 import { colors } from '@/theme';
@@ -16,7 +16,7 @@ import { describeAccount } from '@/utils/format';
 /** Playlists accessibles au profil actif (les siennes et celles partagées avec lui). */
 export default function PlaylistsScreen() {
   const profile = useActiveProfile();
-  const { profiles } = useProfiles();
+  const profiles = useProfileList();
   const { isTV } = useDeviceType();
   const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
 

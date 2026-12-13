@@ -13,6 +13,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { colors } from '@/theme';
+import { optimizeImageUrl, type ImageUsage } from '@/utils/imageUrl';
 
 export interface FocusableCardProps {
   title: string;
@@ -29,6 +30,8 @@ export interface FocusableCardProps {
   /** « poster » : affiche plein cadre avec titre en surimpression. */
   variant?: 'card' | 'poster';
   imageUri?: string;
+  /** Taille TMDB demandée : `poster` (w342, grilles) ou `backdrop` (w780, bannières). */
+  imageSize?: ImageUsage;
   /** Pastille en haut à droite (« Disponible », « ⭐ »…). */
   badge?: string;
   /** Note sur 10 : badge « ★ 8.2 » en haut à gauche (masqué sans note). */
@@ -61,6 +64,7 @@ const DATA_PROPS = [
   'isTV',
   'variant',
   'imageUri',
+  'imageSize',
   'badge',
   'rating',
   'progress',
@@ -91,8 +95,12 @@ export function areCardPropsEqual(prev: FocusableCardProps, next: FocusableCardP
   return sameStyle(prev.style, next.style);
 }
 
-const FOCUS_SCALE = 1.08;
+/** Zoom léger au focus : animé côté natif uniquement (aucune frame JS pendant le D-Pad). */
+const FOCUS_SCALE = 1.03;
+const FOCUS_ANIM_MS = 120;
 const FOCUS_COLOR = '#FFD54F';
+/** Android TV : pas de fondu d'image (il saccade le défilement rapide au D-Pad). */
+const IMAGE_TRANSITION = Platform.isTV ? 0 : 120;
 
 export const FocusableCard = memo(function FocusableCard({
   title,
@@ -105,6 +113,7 @@ export const FocusableCard = memo(function FocusableCard({
   style,
   variant = 'card',
   imageUri,
+  imageSize = 'poster',
   badge,
   rating,
   progress,
@@ -118,12 +127,7 @@ export const FocusableCard = memo(function FocusableCard({
   const scale = useRef(new Animated.Value(1)).current;
 
   const animateTo = (toValue: number) =>
-    Animated.spring(scale, {
-      toValue,
-      friction: 6,
-      tension: 120,
-      useNativeDriver: true,
-    }).start();
+    Animated.timing(scale, { toValue, duration: FOCUS_ANIM_MS, useNativeDriver: true }).start();
 
   const handleFocus = () => {
     setFocused(true);
@@ -137,6 +141,7 @@ export const FocusableCard = memo(function FocusableCard({
 
   const isPoster = variant === 'poster';
   const showImage = isPoster && !!imageUri && !imageFailed;
+  const source = showImage ? optimizeImageUrl(imageUri, imageSize) : undefined;
 
   return (
     <Pressable
@@ -169,11 +174,11 @@ export const FocusableCard = memo(function FocusableCard({
             <>
               {showImage ? (
                 <Image
-                  source={imageUri}
+                  source={source}
                   style={imageFit === 'contain' ? styles.containedImage : StyleSheet.absoluteFill}
                   contentFit={imageFit}
-                  transition={120}
-                  recyclingKey={imageUri}
+                  transition={IMAGE_TRANSITION}
+                  recyclingKey={source}
                   cachePolicy="memory-disk"
                   onError={() => setImageFailed(true)}
                 />
@@ -273,14 +278,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     justifyContent: 'flex-end',
   },
+  // Bordure simple : ni `elevation` ni `shadowRadius` (ombres recalculées à chaque focus sur Android).
   focused: {
     borderColor: FOCUS_COLOR,
-    // Halo lumineux (iOS/tvOS : shadow, Android : elevation + bordure)
-    shadowColor: FOCUS_COLOR,
-    shadowOpacity: 0.9,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 0 },
-    elevation: 16,
   },
   pressed: {
     opacity: 0.85,

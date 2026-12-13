@@ -6,7 +6,9 @@ import { fetchAndParseM3U, type M3UParseResult } from './m3uParser';
 import { cleanDisplayName, createXtreamClient, xtreamStreamName, type XtreamClient } from './xtreamApi';
 import { NetworkError } from './http';
 import { playlistSecretStore } from '@/storage/secureStore';
-import { getM3UCategoryEntries, getM3UIndex } from '@/store/catalogStore';
+import { getM3UCategoryEntries, getM3UIndex, prepareM3UIndex } from '@/store/catalogStore';
+import { deleteCatalogDiskCache, primeDiskCache, withDiskCache } from './catalog/catalogDiskCache';
+import { deserializeM3U, serializeM3U } from './catalog/m3uCacheFormat';
 import type { CatalogItem, Category, ContentKind, LibraryItem, Playlist } from '@/types/models';
 
 const m3uCache = new Map<string, Promise<M3UParseResult>>();
@@ -24,14 +26,26 @@ function remember<T>(cache: Map<string, Promise<T>>, key: string, load: () => Pr
   return pending;
 }
 
-/** Injecte un résultat déjà parsé (ex. juste après l'ajout de la playlist). */
-export function primeM3UCache(playlistId: string, result: M3UParseResult) {
-  getM3UIndex(result);
-  m3uCache.set(playlistId, Promise.resolve(result));
+/**
+ * Injecte un résultat déjà parsé (ex. juste après l'ajout de la playlist), en
+ * mémoire et sur le disque (`sourceUrl`) : aucun retéléchargement au prochain lancement.
+ */
+export function primeM3UCache(playlistId: string, result: M3UParseResult, sourceUrl?: string) {
+  m3uCache.set(
+    playlistId,
+    prepareM3UIndex(result).then(() => result),
+  );
+  if (sourceUrl) void primeM3UDiskCache(playlistId, sourceUrl, result);
+}
+
+function primeM3UDiskCache(playlistId: string, sourceUrl: string, result: M3UParseResult) {
+  return primeDiskCache({ playlistId, name: 'm3u', source: sourceUrl, value: result, serialize: serializeM3U });
 }
 
 export function clearCatalogCache(playlistId: string) {
   m3uCache.delete(playlistId);
+  // Cache disque aussi : la prochaine ouverture retélécharge la playlist.
+  deleteCatalogDiskCache(playlistId);
   for (const cache of [xtreamCategoryCache, itemsCache] as Map<string, unknown>[]) {
     for (const key of cache.keys()) {
       if (key.startsWith(`${playlistId}:`)) cache.delete(key);
@@ -56,9 +70,17 @@ export function loadM3U(playlist: Playlist): Promise<M3UParseResult> {
   return remember(m3uCache, playlist.id, async () => {
     const secret = await playlistSecretStore.get(playlist.id);
     if (secret?.type !== 'm3u') throw new NetworkError('auth', 'URL M3U introuvable.');
-    const result = await fetchAndParseM3U(secret.url);
-    // Index par type / catégorie calculé dès le chargement : catégories et zapping en O(1).
-    getM3UIndex(result);
+    // Démarrage : playlist relue depuis le cache disque (pas de retéléchargement ni de reparsing).
+    const result = await withDiskCache({
+      playlistId: playlist.id,
+      name: 'm3u',
+      source: secret.url,
+      load: () => fetchAndParseM3U(secret.url),
+      serialize: serializeM3U,
+      deserialize: deserializeM3U,
+    });
+    // Index par type / catégorie construit par lots dès le chargement : catégories et zapping en O(1).
+    await prepareM3UIndex(result);
     return result;
   });
 }

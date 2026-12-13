@@ -8,7 +8,7 @@ import { SegmentedTabs } from '@/components/SegmentedTabs';
 import { SharingPicker } from '@/components/SharingPicker';
 import { LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
-import { useActiveProfile, useProfiles } from '@/context/ProfileContext';
+import { useActiveProfile, useProfileList } from '@/context/ProfileContext';
 import { clearCatalogCache } from '@/services/catalog';
 import { clearEpgCache, getEpgSource, loadXmltvGuide } from '@/services/epg/epgService';
 import { isLikelyValidUrl } from '@/services/http';
@@ -40,7 +40,7 @@ export default function EditPlaylistScreen() {
 
 function EditForm({ playlist }: { playlist: Playlist }) {
   const profile = useActiveProfile();
-  const { profiles } = useProfiles();
+  const profiles = useProfileList();
   const canShare = canManageSharing(playlist, profile.id);
   const ownerId = playlist.ownerProfileId ?? profile.id;
   const [sharing, setSharing] = useState<PlaylistSharing>(playlist.sharedWith ?? [ownerId]);

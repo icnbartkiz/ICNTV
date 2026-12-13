@@ -13,6 +13,7 @@
  */
 import type { M3UEntry, M3UParseResult } from '@/services/m3uParser';
 import type { CatalogItem, ContentKind } from '@/types/models';
+import { forEachChunked } from '@/utils/chunked';
 
 export interface M3UCatalogIndex {
   channelsByCategoryId: Map<string, M3UEntry[]>;
@@ -25,30 +26,52 @@ export interface M3UCatalogIndex {
 
 const m3uIndexes = new WeakMap<M3UParseResult, M3UCatalogIndex>();
 
-function buildM3UIndex(result: M3UParseResult): M3UCatalogIndex {
-  const index: M3UCatalogIndex = {
-    channelsByCategoryId: new Map(),
-    moviesByCategoryId: new Map(),
-    seriesByCategoryId: new Map(),
-    categoriesByKind: { live: [], vod: [], series: [] },
-    kinds: new Set(),
-  };
-  for (const entry of result.entries) {
-    const byCategory = entriesOfKind(index, entry.kind);
-    let list = byCategory.get(entry.group);
-    if (!list) {
-      list = [];
-      byCategory.set(entry.group, list);
-    }
-    list.push(entry);
-    index.kinds.add(entry.kind);
+const emptyIndex = (): M3UCatalogIndex => ({
+  channelsByCategoryId: new Map(),
+  moviesByCategoryId: new Map(),
+  seriesByCategoryId: new Map(),
+  categoriesByKind: { live: [], vod: [], series: [] },
+  kinds: new Set(),
+});
+
+function addEntry(index: M3UCatalogIndex, entry: M3UEntry) {
+  const byCategory = entriesOfKind(index, entry.kind);
+  let list = byCategory.get(entry.group);
+  if (!list) {
+    list = [];
+    byCategory.set(entry.group, list);
   }
-  // Ordre d'apparition des groupes déclaré par la playlist.
+  list.push(entry);
+  index.kinds.add(entry.kind);
+}
+
+/** Ordre d'apparition des groupes déclaré par la playlist. */
+function finishIndex(index: M3UCatalogIndex, result: M3UParseResult): M3UCatalogIndex {
   for (const kind of ['live', 'vod', 'series'] as const) {
     const byCategory = entriesOfKind(index, kind);
     index.categoriesByKind[kind] = result.groups.filter((g) => byCategory.has(g));
   }
   return index;
+}
+
+function buildM3UIndex(result: M3UParseResult): M3UCatalogIndex {
+  const index = emptyIndex();
+  for (const entry of result.entries) addEntry(index, entry);
+  return finishIndex(index, result);
+}
+
+/**
+ * Construit l'index par lots asynchrones (UI fluide sur 100 000+ entrées) et
+ * le mémorise : les appels synchrones suivants à `getM3UIndex` sont en O(1).
+ */
+export async function prepareM3UIndex(result: M3UParseResult): Promise<M3UCatalogIndex> {
+  const existing = m3uIndexes.get(result);
+  if (existing) return existing;
+  const index = emptyIndex();
+  await forEachChunked(result.entries, (entry) => addEntry(index, entry));
+  const done = m3uIndexes.get(result) ?? finishIndex(index, result);
+  m3uIndexes.set(result, done);
+  return done;
 }
 
 function entriesOfKind(index: M3UCatalogIndex, kind: ContentKind): Map<string, M3UEntry[]> {

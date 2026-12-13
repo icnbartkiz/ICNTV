@@ -5,7 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 
 import { BootScreen } from '@/components/BootScreen';
 import { useCloudSync } from '@/hooks/useCloudSync';
-import { ProfileProvider, useProfiles } from '@/context/ProfileContext';
+import { useActiveProfileId, useHasActiveProfile, useProfilesReady, ProfileProvider } from '@/context/ProfileContext';
 import { BOOT_MAX_MS, BOOT_STEPS, runBootSequence, type BootProgress } from '@/services/boot';
 import { loadDeviceSettings } from '@/storage/deviceSettings';
 import { colors } from '@/theme';
@@ -28,8 +28,7 @@ export default function RootLayout() {
 
 /** Synchronisation multi-appareils en arrière-plan (Code Foyer). */
 function CloudSync() {
-  const { activeProfile } = useProfiles();
-  useCloudSync(activeProfile?.id ?? null);
+  useCloudSync(useActiveProfileId());
   return null;
 }
 
@@ -44,7 +43,7 @@ const FADE_MS = 380;
  * démarrage, puis disparaît en fondu vers « Qui regarde ? » / l'accueil.
  */
 function BootOverlay() {
-  const { ready } = useProfiles();
+  const ready = useProfilesReady();
   const [state, setState] = useState<BootProgress>({ progress: 0, label: BOOT_STEPS.profiles.label });
   const [sequenceDone, setSequenceDone] = useState(bootCompleted);
   const [hidden, setHidden] = useState(bootCompleted);
@@ -99,7 +98,7 @@ const styles = StyleSheet.create({
 });
 
 function RootStack() {
-  const { activeProfile } = useProfiles();
+  const hasProfile = useHasActiveProfile();
   return (
       <Stack
         screenOptions={{
@@ -107,12 +106,14 @@ function RootStack() {
           headerTintColor: colors.text,
           headerTitleStyle: { fontWeight: '700' },
           contentStyle: { backgroundColor: colors.background },
+          // Écrans recouverts gelés (react-native-screens) : ni rendu ni effet en arrière-plan.
+          freezeOnBlur: true,
         }}
       >
         <Stack.Screen name="index" options={{ headerShown: false }} />
         <Stack.Screen name="profile-editor" options={{ title: 'Profil' }} />
         {/* Accessible uniquement avec un profil actif ; retiré de l'historique sinon. */}
-        <Stack.Protected guard={!!activeProfile}>
+        <Stack.Protected guard={hasProfile}>
           {/* Pas de geste « retour » vers « Qui regarde ? » : on change de profil via le menu. */}
           <Stack.Screen name="(main)" options={{ headerShown: false, gestureEnabled: false }} />
         </Stack.Protected>

@@ -8,10 +8,15 @@
  *    déjà ouvertes (`registerLocalCast`).
  */
 import { getXtreamClient, loadM3U } from './catalog';
+import { withDiskCache } from './catalog/catalogDiskCache';
 import { toNumber, xtreamStreamName } from './xtreamApi';
 import type { TmdbCredit } from './metadata/tmdb';
 import type { CatalogItem, Playlist } from '@/types/models';
+import { forEachChunked, mapChunked } from '@/utils/chunked';
 import { cleanMediaTitle, normalizeForMatch, parseYear, splitPeople } from '@/utils/mediaTitle';
+
+/** Identité d'une source Xtream pour le cache disque (identifiants modifiés : cache vidé à l'édition). */
+const xtreamSource = (playlist: Playlist) => `xtream:${playlist.id}:${playlist.type === 'xtream' ? playlist.serverUrl : ''}`;
 
 export interface IndexedMedia {
   item: CatalogItem;
@@ -61,19 +66,33 @@ export function getLiveIndex(playlist: Playlist): Promise<CatalogItem[]> {
     pending = (async (): Promise<CatalogItem[]> => {
       if (playlist.type === 'm3u') {
         const { entries } = await loadM3U(playlist);
-        return entries
-          .filter((e) => e.kind === 'live')
-          .map((e) => ({ id: e.id, name: e.name, kind: 'live', categoryId: e.group, logo: e.logo, epgId: e.tvgId }));
+        return mapChunked(entries, (e): CatalogItem | undefined =>
+          e.kind === 'live'
+            ? { id: e.id, name: e.name, kind: 'live', categoryId: e.group, logo: e.logo, epgId: e.tvgId }
+            : undefined,
+        );
       }
-      const client = await getXtreamClient(playlist);
-      return (await client.getLiveStreams()).map((s) => ({
-        id: String(s.stream_id),
-        name: xtreamStreamName(s, s.stream_id),
-        kind: 'live',
-        categoryId: String(s.category_id ?? ''),
-        logo: s.stream_icon || undefined,
-        epgId: s.epg_channel_id || undefined,
-      }));
+      // Xtream : liste complète relue depuis le cache disque au démarrage.
+      return withDiskCache({
+        playlistId: playlist.id,
+        name: 'live',
+        source: xtreamSource(playlist),
+        load: async () => {
+          const client = await getXtreamClient(playlist);
+          return mapChunked(
+            await client.getLiveStreams(),
+            (s): CatalogItem => ({
+              id: String(s.stream_id),
+              name: xtreamStreamName(s, s.stream_id),
+              kind: 'live',
+              categoryId: String(s.category_id ?? ''),
+              logo: s.stream_icon || undefined,
+              epgId: s.epg_channel_id || undefined,
+            }),
+          );
+        },
+        shouldCache: (list) => list.length > 0,
+      });
     })();
     liveIndexes.set(playlist.id, pending);
     pending.catch(() => liveIndexes.delete(playlist.id));
@@ -81,15 +100,16 @@ export function getLiveIndex(playlist: Playlist): Promise<CatalogItem[]> {
   return pending;
 }
 
-function buildIndex(entries: IndexedMedia[]): MediaIndex {
+/** Index par TMDB / titre, construit par lots asynchrones (UI fluide). */
+async function buildIndex(entries: IndexedMedia[]): Promise<MediaIndex> {
   const byTmdb = new Map<string, IndexedMedia>();
   const byTitle = new Map<string, IndexedMedia[]>();
-  for (const e of entries) {
+  await forEachChunked(entries, (e) => {
     if (e.tmdbId) byTmdb.set(`${e.kind}:${e.tmdbId}`, e);
     const list = byTitle.get(e.titleKey);
     if (list) list.push(e);
     else byTitle.set(e.titleKey, [e]);
-  }
+  });
   return { entries, byTmdb, byTitle };
 }
 
@@ -106,23 +126,41 @@ export function getMediaIndex(playlist: Playlist): Promise<MediaIndex> {
       if (playlist.type === 'm3u') {
         const { entries } = await loadM3U(playlist);
         return buildIndex(
-          entries
-            .filter((e) => e.kind === 'vod' || e.kind === 'series')
-            .map((e) =>
-              entry(
-                { id: e.id, name: e.name, kind: e.kind, categoryId: e.group, logo: e.logo, streamUrl: e.url },
-                e.kind as 'vod' | 'series',
-              ),
-            ),
+          await mapChunked(entries, (e) =>
+            e.kind === 'vod' || e.kind === 'series'
+              ? entry({ id: e.id, name: e.name, kind: e.kind, categoryId: e.group, logo: e.logo, streamUrl: e.url }, e.kind)
+              : undefined,
+          ),
         );
       }
+      // Xtream : films et séries relus depuis le cache disque au démarrage (pas de
+      // retéléchargement des listes complètes ni de nettoyage des titres).
+      return buildIndex(
+        await withDiskCache({
+          playlistId: playlist.id,
+          name: 'media',
+          source: xtreamSource(playlist),
+          load: () => loadXtreamMedia(playlist),
+          // Liste vide : erreur réseau probable (requêtes en échec), jamais mise en cache.
+          shouldCache: (list) => list.length > 0,
+        }),
+      );
+    })();
+    indexes.set(playlist.id, pending);
+    pending.catch(() => indexes.delete(playlist.id));
+  }
+  return pending;
+}
+
+/** Films et séries d'un compte Xtream (titres nettoyés par lots). */
+async function loadXtreamMedia(playlist: Playlist): Promise<IndexedMedia[]> {
       const client = await getXtreamClient(playlist);
       const [vods, series] = await Promise.all([
         client.getVodStreams().catch(() => []),
         client.getSeries().catch(() => []),
       ]);
-      return buildIndex([
-        ...vods.map((s) =>
+      return [
+        ...(await mapChunked(vods, (s) =>
           entry(
             {
               id: String(s.stream_id),
@@ -140,8 +178,8 @@ export function getMediaIndex(playlist: Playlist): Promise<MediaIndex> {
               addedAt: toTimestamp(s.added),
             },
           ),
-        ),
-        ...series.map((s) =>
+        )),
+        ...(await mapChunked(series, (s) =>
           entry(
             {
               id: String(s.series_id),
@@ -166,13 +204,8 @@ export function getMediaIndex(playlist: Playlist): Promise<MediaIndex> {
               }),
             },
           ),
-        ),
-      ]);
-    })();
-    indexes.set(playlist.id, pending);
-    pending.catch(() => indexes.delete(playlist.id));
-  }
-  return pending;
+        )),
+      ];
 }
 
 type CreditLike = Pick<

@@ -11,8 +11,10 @@ import {
 import { useFocusEffect } from 'expo-router';
 
 import { useCategoryLockMenu } from '@/components/CategoryLockMenu';
+import { CategorySidebar } from '@/components/catalog/CategorySidebar';
 import { Focusable } from '@/components/Focusable';
-import { FocusableCard, POSTER_TITLE_HEIGHT } from '@/components/FocusableCard';
+import { POSTER_TITLE_HEIGHT } from '@/components/FocusableCard';
+import { MediaPosterCard } from '@/components/media/MediaPosterCard';
 import { LockedCategoryView } from '@/components/LockedCategoryView';
 import { EmptyView, ErrorView, LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
@@ -21,13 +23,14 @@ import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { useParentalControl } from '@/hooks/useParentalControl';
 import { usePinPrompt } from '@/hooks/usePinPrompt';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { getCategories, getCategoryItems } from '@/services/catalog';
 import { getMediaIndex, type IndexedMedia } from '@/services/mediaIndex';
 import { resolveRating } from '@/services/ratings';
 import { listFavorites } from '@/storage/libraryRepository';
 import { getProgressMap, progressKey, progressRatio, type ProgressMap } from '@/storage/progressRepository';
 import { colors } from '@/theme';
-import { LIST_PERFORMANCE } from '@/utils/listPerformance';
+import { gridPerformance } from '@/utils/listPerformance';
 import type { CatalogItem, Category, Playlist } from '@/types/models';
 import { cleanMediaTitle, normalizeForMatch } from '@/utils/mediaTitle';
 import { openMediaDetail } from '@/utils/navigation';
@@ -205,14 +208,19 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
     };
   }, [playlist, kind, parental, categories, loadItems]);
 
-  const handleSelectCategory = async (category: Category) => {
+  const handleSelectCategory = useStableCallback(async (category: Category) => {
     // Autre catégorie : `unlockedCategoryId` repasse à null AVANT de changer la catégorie active.
     parental.handleSelectCategory(category);
     // « Tout » : la catégorie temporairement déverrouillée se reverrouille (son contenu en est exclu).
     if (category.id === ALL_ID) parental.relock();
     else if (!(await parental.requestAccess(category))) return;
     void loadItems(category, categories ?? []);
-  };
+  });
+  const selectCategory = useStableCallback((category: Category) => void handleSelectCategory(category));
+  const openLockMenu = useStableCallback((category: Category) => lockMenu.openMenu(category));
+  const openItem = useStableCallback((item: CatalogItem) =>
+    openMediaDetail(playlist, item, selected?.id === ALL_ID ? undefined : selected?.name),
+  );
 
   /** Catégorie affichée reverrouillée (écran quitté puis retrouvé) : contenu masqué. */
   const selectedLocked = !!selected && selected.id !== ALL_ID && !parental.isAccessible(selected);
@@ -259,28 +267,12 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
 
   const onGridLayout = (e: LayoutChangeEvent) => setGridWidth(Math.floor(e.nativeEvent.layout.width));
 
-  const renderCategory = (category: Category, index: number, horizontal: boolean) => {
-    const locked = category.id !== ALL_ID && parental.lockState(category).locked;
-    const active = selected?.id === category.id;
-    return (
-      <Focusable
-        key={category.id}
-        onPress={() => void handleSelectCategory(category)}
-        onLongPress={category.id === ALL_ID ? undefined : () => lockMenu.openMenu(category)}
-        hasTVPreferredFocus={isTV && index === 1}
-        focusScale={1.03}
-        accessibilityLabel={`${category.name}${locked ? ', verrouillée' : ''}`}
-        style={[horizontal ? styles.chip : styles.categoryRow, active && styles.categoryActive]}
-      >
-        <Text style={styles.categoryText} numberOfLines={1}>
-          {locked ? '🔒 ' : ''}
-          {category.name}
-        </Text>
-      </Focusable>
-    );
-  };
-
-  const categoryRows = categories ? [allCategory, ...categories] : [];
+  const categoryRows = useMemo(() => (categories ? [allCategory, ...categories] : []), [allCategory, categories]);
+  // Verrous comparés par valeur : le rail n'est redessiné que si un verrou change réellement.
+  const lockedList = categoryRows.filter((c) => c.id !== ALL_ID && parental.lockState(c).locked).map((c) => c.id);
+  const lockKey = lockedList.join('|');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const lockedIds = useMemo(() => new Set(lockedList), [lockKey]);
 
   const grid =
     selectedLocked && selected ? (
@@ -301,29 +293,22 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
         contentContainerStyle={styles.gridContent}
         // Avec numColumns, l'index est celui de la ligne.
         getItemLayout={(_, row) => ({ length: itemHeight + GAP, offset: (itemHeight + GAP) * row, index: row })}
-        // Avec numColumns, ces réglages comptent des lignes de la grille.
-        {...LIST_PERFORMANCE}
-        renderItem={({ item }) => {
-          const p = progress[progressKey(playlist.id, 'vod', item.id)];
-          return (
-            <View style={{ width: itemWidth, height: itemHeight, marginBottom: GAP }}>
-              <FocusableCard
-                variant="poster"
-                isTV={isTV}
-                title={item.name}
-                imageUri={item.logo}
-                color={colors.surfaceAlt}
-                rating={infos.get(item.id)?.rating}
-                titleBelow
-                subtitle={showYear ? (infos.get(item.id)?.year?.toString() ?? ' ') : undefined}
-                badge={favoriteIds.has(item.id) ? '⭐' : undefined}
-                progress={kind === 'vod' ? progressRatio(p) : undefined}
-                onPress={() => openMediaDetail(playlist, item, selected?.id === ALL_ID ? undefined : selected?.name)}
-                style={styles.fill}
-              />
-            </View>
-          );
-        }}
+        // Avec numColumns, FlatList compte des lignes : réglages convertis en nombre de cartes.
+        {...gridPerformance(columns)}
+        renderItem={({ item }) => (
+          <MediaPosterCard
+            item={item}
+            width={itemWidth}
+            height={itemHeight}
+            marginBottom={GAP}
+            isTV={isTV}
+            rating={infos.get(item.id)?.rating}
+            subtitle={showYear ? (infos.get(item.id)?.year?.toString() ?? ' ') : undefined}
+            favorite={favoriteIds.has(item.id)}
+            progress={kind === 'vod' ? progressRatio(progress[progressKey(playlist.id, 'vod', item.id)]) : undefined}
+            onOpen={openItem}
+          />
+        )}
       />
     ) : null;
 
@@ -358,22 +343,29 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
     <View style={[styles.root, isTV && styles.rootTV]}>
       {isTV ? (
         <View style={styles.sidebar}>
-          <FlatList
-            data={categoryRows}
-            keyExtractor={(c) => c.id}
-            renderItem={({ item, index }) => renderCategory(item, index, false)}
+          <CategorySidebar
+            categories={categoryRows}
+            selectedId={selected?.id ?? null}
+            lockedIds={lockedIds}
+            lockKey={lockKey}
+            horizontal={false}
+            preferredFocusIndex={1}
+            onSelect={selectCategory}
+            onLongPress={openLockMenu}
+            noLongPressId={ALL_ID}
           />
           <Text style={styles.hint}>Appui long : code PIN (verrouiller / retirer / modifier)</Text>
         </View>
       ) : (
-        <FlatList
+        <CategorySidebar
+          categories={categoryRows}
+          selectedId={selected?.id ?? null}
+          lockedIds={lockedIds}
+          lockKey={lockKey}
           horizontal
-          data={categoryRows}
-          keyExtractor={(c) => c.id}
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chips}
-          style={styles.chipsList}
-          renderItem={({ item, index }) => renderCategory(item, index, true)}
+          onSelect={selectCategory}
+          onLongPress={openLockMenu}
+          noLongPressId={ALL_ID}
         />
       )}
       <View style={styles.main}>
@@ -474,27 +466,6 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 13,
     fontWeight: '700',
-  },
-  categoryRow: {
-    height: 42,
-    marginBottom: 5,
-    justifyContent: 'center',
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    backgroundColor: colors.surface,
-  },
-  chipsList: {
-    flexGrow: 0,
-  },
-  chips: {
-    gap: 8,
-    paddingVertical: 4,
-  },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 999,
-    backgroundColor: colors.surface,
   },
   categoryActive: {
     backgroundColor: colors.primary,

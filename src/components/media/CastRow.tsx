@@ -27,6 +27,8 @@ export function CastRow({ people, onPress }: CastRowProps) {
         keyExtractor={(p, i) => `${p.tmdbId ?? p.name}-${p.isDirector ? 'd' : 'a'}-${i}`}
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.list}
+        // Largeur fixe : photo + 24 (carte), gap 12, marge 4.
+        getItemLayout={(_, index) => ({ length: PHOTO + 24 + 12, offset: 4 + (PHOTO + 24 + 12) * index, index })}
         renderItem={({ item }) => <PersonCard person={item} onPress={onPress} />}
       />
     </View>

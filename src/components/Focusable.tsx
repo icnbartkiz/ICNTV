@@ -51,7 +51,7 @@ function outerLayout(style: StyleProp<ViewStyle>): ViewStyle | undefined {
 export function Focusable({
   style,
   focusedStyle,
-  focusScale = 1.05,
+  focusScale = 1.03,
   children,
   onFocus,
   onBlur,
@@ -63,8 +63,9 @@ export function Focusable({
   const [focused, setFocused] = useState(false);
   const scale = useRef(new Animated.Value(1)).current;
 
+  // Zoom plafonné et animé côté natif (`useNativeDriver`) : aucun travail JS par frame au focus.
   const animate = (toValue: number) =>
-    Animated.spring(scale, { toValue, friction: 7, tension: 140, useNativeDriver: true }).start();
+    Animated.timing(scale, { toValue, duration: FOCUS_ANIM_MS, useNativeDriver: true }).start();
 
   return (
     <Pressable
@@ -82,7 +83,7 @@ export function Focusable({
       style={outerLayout(style)}
       onFocus={(e) => {
         setFocused(true);
-        animate(focusScale);
+        animate(Math.min(focusScale, MAX_FOCUS_SCALE));
         onFocus?.(e);
       }}
       onBlur={(e) => {
@@ -111,19 +112,18 @@ export function Focusable({
 }
 
 const IS_TV = Platform.isTV;
+/** Zoom maximal au focus D-Pad (au-delà, recomposition coûteuse des voisins). */
+const MAX_FOCUS_SCALE = 1.03;
+const FOCUS_ANIM_MS = 120;
 
 const styles = StyleSheet.create({
   base: {
     borderWidth: 2,
     borderColor: 'transparent',
   },
+  // Bordure simple, sans ombre ni `elevation` (coûteuses à chaque changement de focus sur Android).
   focused: {
     borderColor: colors.focus,
-    shadowColor: colors.focus,
-    shadowOpacity: 0.8,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 0 },
-    elevation: 10,
   },
   pressed: {
     opacity: 0.8,
