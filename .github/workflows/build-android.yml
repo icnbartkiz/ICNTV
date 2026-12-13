@@ -16,6 +16,9 @@ jobs:
           node-version: 20
           cache: 'npm'
 
+      # Java 17 : exigé par React Native 0.88 (`jvmToolchain(17)` dans ReactAndroid et le plugin Gradle)
+      # et supporté par Gradle 9.4.1 (wrapper du template Expo 58). Un autre JDK obligerait Gradle
+      # à provisionner un JDK 17 (foojay), ce que l'étape « Retirer foojay » ci-dessous évite.
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
@@ -99,6 +102,50 @@ jobs:
           PY
           echo "--- buildTypes de android/app/build.gradle ---"
           sed -n '/buildTypes {/,/^    }/p' android/app/build.gradle
+
+      # @react-native/gradle-plugin déclare `org.gradle.toolchains.foojay-resolver-convention`, qui ne sert
+      # qu'à TÉLÉCHARGER un JDK pour `jvmToolchain(17)`. Ici le JDK 17 est déjà fourni par actions/setup-java
+      # (JAVA_HOME), donc Gradle le détecte sans provisionnement : le plugin est retiré au lieu d'être rétrogradé
+      # (les versions < 1.0 de foojay référencent des API supprimées dans Gradle 9 et cassent le build).
+      - name: Retirer foojay-resolver-convention (JDK fourni par setup-java)
+        run: |
+          set -euo pipefail
+          java -version
+          python3 - <<'PY'
+          import os, re, sys
+
+          ID = r"org\.gradle\.toolchains\.foojay-resolver-convention"
+          PATTERNS = [
+              # Kotlin DSL : id("…").version("x") / id("…") version "x"
+              re.compile(r'id\(\s*"' + ID + r'"\s*\)(\s*\.version\(\s*"[^"]*"\s*\)|\s+version\s+"[^"]*")?'),
+              # Groovy DSL : id '…' version 'x' / id("…") version "x"
+              re.compile(r'id\s*\(?\s*[\'"]' + ID + r'[\'"](?:\s*\))?(\s+version\s+[\'"][^\'"]*[\'"])?'),
+          ]
+          FILES = [
+              'node_modules/@react-native/gradle-plugin/settings.gradle.kts',
+              'android/settings.gradle',
+              'android/settings.gradle.kts',
+          ]
+          for path in FILES:
+              if not os.path.isfile(path):
+                  print(f'{path} : absent, ignoré')
+                  continue
+              src = open(path, encoding='utf-8').read()
+              out = src
+              for pattern in PATTERNS:
+                  out = pattern.sub('/* foojay-resolver-convention retiré : JDK fourni par setup-java */', out)
+              if re.search(ID, out.replace('foojay-resolver-convention retiré', '')):
+                  sys.exit(f'{path} : occurrence de foojay-resolver-convention non retirée')
+              if out != src:
+                  open(path, 'w', encoding='utf-8').write(out)
+                  print(f'{path} : foojay-resolver-convention retiré')
+              else:
+                  print(f'{path} : aucune occurrence')
+          PY
+          echo "--- plugins de node_modules/@react-native/gradle-plugin/settings.gradle.kts ---"
+          grep -n "plugins" node_modules/@react-native/gradle-plugin/settings.gradle.kts
+          echo "--- Gradle Wrapper du projet généré ---"
+          grep distributionUrl android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Compiler l'APK Release
         env:
