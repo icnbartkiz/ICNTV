@@ -6,11 +6,13 @@
  * - Endpoint officiel `v1beta/models/{model}:generateContent`, SANS paramètre
  *   `?key=` (les clés `AQ.…` reçoivent un 401 si la clé est dans l'URL) : la clé
  *   part uniquement dans l'en-tête `x-goog-api-key`. La clé est nettoyée.
- * - Course parallèle (`raceGemini`) : `gemini-2.5-flash` et `gemini-3.8-flash`
+ * - Course parallèle (`raceGemini`) : `gemini-3.5-flash-lite` et `gemini-3.8-flash`
  *   sont interrogés EN MÊME TEMPS (`Promise.any`). La première réponse HTTP 200
  *   exploitable gagne et annule aussitôt l'autre requête (AbortController
- *   partagé). Délai global de la course : 12 s. Raisonnement désactivé et
- *   réponse JSON courte (350 jetons max) : réponse attendue en 1 à 2 s.
+ *   partagé). Délai global de la course : 12 s. `generationConfig` simple et
+ *   accepté par tous les modèles (JSON, 350 jetons max, température 0.2), sans
+ *   `thinkingConfig` (`gemini-3.8-flash` rejette `thinkingLevel: MINIMAL` en HTTP 400).
+ *   `gemini-2.5-flash` n'est plus utilisé (HTTP 404 pour les nouveaux projets).
  *   `gemini-flash-latest` n'est plus utilisé (alias souvent saturé → délai dépassé).
  * - Prompt minimal : la phrase, au plus 60 noms de catégories du catalogue (les
  *   plus pertinents) et le schéma JSON attendu. Les critères hors schéma (année
@@ -80,20 +82,18 @@ const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const generateUrl = (model: string) => `${API_BASE}/${model}:generateContent`;
 
 /** Modèles mis en concurrence à chaque requête (le plus rapide gagne). */
-export const GEMINI_RACE_MODELS = ['gemini-2.5-flash', 'gemini-3.8-flash'] as const;
+export const GEMINI_RACE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const;
 /** Délai GLOBAL de la course (les deux requêtes partagent ce délai). */
 export const GEMINI_RACE_TIMEOUT_MS = 12_000;
 /** Nombre maximal de noms de catégories envoyés à Gemini. */
 const MAX_PROMPT_CATEGORIES = 60;
 
-const GENERATION_CONFIG = { responseMimeType: 'application/json', maxOutputTokens: 350, temperature: 0.2 } as const;
-
-/**
- * Raisonnement désactivé (sinon il consomme les 350 jetons et retarde la réponse) :
- * `thinkingBudget: 0` pour la famille 2.x, `thinkingLevel: 'minimal'` pour Gemini 3+
- * (les deux paramètres ne doivent jamais être envoyés ensemble).
- */
-const thinkingConfig = (model: string) => (/^gemini-[12]\./.test(model) ? { thinkingBudget: 0 } : { thinkingLevel: 'minimal' });
+/** Paramètres universels, identiques pour les deux modèles (aucun `thinkingConfig`). */
+const GENERATION_CONFIG = {
+  responseMimeType: 'application/json',
+  maxOutputTokens: 350,
+  temperature: 0.2,
+} as const;
 
 interface GeminiResponse {
   candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
@@ -128,10 +128,8 @@ async function generate(model: string, apiKey: string, body: object, signal: Abo
 export interface GeminiRequest {
   /** Consigne système (optionnelle, courte). */
   system?: string;
-  /** Texte envoyé comme message utilisateur. */
+  /** Texte envoyé comme message utilisateur (schéma JSON attendu inclus). */
   user: string;
-  /** Schéma de sortie (structured output), optionnel. */
-  schema?: object;
 }
 
 export interface GeminiRaceWin<T> {
@@ -155,7 +153,7 @@ function raceError(errors: unknown[], timedOut: boolean): NetworkError {
 }
 
 /**
- * Course parallèle `gemini-2.5-flash` / `gemini-3.8-flash` (`Promise.any`) : la
+ * Course parallèle `gemini-3.5-flash-lite` / `gemini-3.8-flash` (`Promise.any`) : la
  * première réponse HTTP 200 que `parse` accepte gagne, et l'autre requête est
  * annulée immédiatement (AbortController partagé). Délai global : 12 s.
  * Rejette avec une `NetworkError` si les deux échouent (ou si `signal` annule).
@@ -178,16 +176,13 @@ export async function raceGemini<T>(
   signal?.addEventListener('abort', onExternalAbort);
   const started = Date.now();
 
+  const body = {
+    ...(request.system ? { systemInstruction: { parts: [{ text: request.system }] } } : {}),
+    contents: [{ role: 'user', parts: [{ text: request.user }] }],
+    generationConfig: GENERATION_CONFIG,
+  };
+
   const run = async (model: string): Promise<GeminiRaceWin<T>> => {
-    const body = {
-      ...(request.system ? { systemInstruction: { parts: [{ text: request.system }] } } : {}),
-      contents: [{ role: 'user', parts: [{ text: request.user }] }],
-      generationConfig: {
-        ...GENERATION_CONFIG,
-        ...(request.schema ? { responseSchema: request.schema } : {}),
-        thinkingConfig: thinkingConfig(model),
-      },
-    };
     const text = await generate(model, apiKey, body, controller.signal, () => timedOut);
     const value = parse(text); // Réponse inexploitable : ce modèle perd, l'autre peut encore gagner.
     const latencyMs = Date.now() - started;
@@ -252,29 +247,13 @@ export function pickPromptCategories(query: string, hints: readonly AiCategoryHi
 
 const LANGUAGES = ['ar', 'fr', 'en', 'es', 'tr', 'ko', 'ja', 'hi'] as const;
 
-/** Schéma de sortie compact (aussi rappelé dans le prompt). */
-const RESPONSE_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    contentType: { type: 'STRING', enum: ['all', 'movie', 'series', 'live'] },
-    genres: { type: 'ARRAY', items: { type: 'STRING', enum: [...AI_GENRES] } },
-    excludedGenres: { type: 'ARRAY', items: { type: 'STRING', enum: [...AI_GENRES] } },
-    keywords: { type: 'ARRAY', items: { type: 'STRING' } },
-    actor: { type: 'STRING', nullable: true },
-    language: { type: 'STRING', nullable: true, enum: [...LANGUAGES] },
-    minYear: { type: 'INTEGER', nullable: true },
-    minRating: { type: 'NUMBER', nullable: true },
-    sortBy: { type: 'STRING', enum: [...AI_SORT_BY] },
-  },
-  required: ['contentType', 'genres', 'excludedGenres', 'keywords', 'sortBy'],
-  propertyOrdering: ['contentType', 'genres', 'excludedGenres', 'keywords', 'actor', 'language', 'minYear', 'minRating', 'sortBy'],
-} as const;
-
+/** Schéma JSON attendu, envoyé dans le prompt (aucun `responseSchema` dans `generationConfig`). */
 const SCHEMA_HINT = `{"contentType":"all|movie|series|live","genres":[${AI_GENRES.join('|')}],"excludedGenres":[…],"keywords":[mots-clés FR+EN du sujet ou du titre],"actor":string|null,"language":"${LANGUAGES.join('|')}"|null,"minYear":int|null,"minRating":0-10|null,"sortBy":"${AI_SORT_BY.join('|')}"}`;
 
 const SYSTEM_PROMPT =
   'Convertis la demande en filtres JSON pour un catalogue IPTV (films, séries, chaînes en direct). ' +
-  "N'invente aucun critère : null ou [] si absent. Négations (sans, pas de) → excludedGenres.";
+  "N'invente aucun critère : null ou [] si absent. Négations (sans, pas de) → excludedGenres. " +
+  'Réponds uniquement par un objet JSON conforme au schéma, sans texte autour.';
 
 function buildPrompt(query: string): string {
   const categories = pickPromptCategories(query);
@@ -344,7 +323,7 @@ export async function interpretQuery(query: string, signal?: AbortSignal): Promi
   try {
     const { model, value: filters } = await raceGemini(
       key,
-      { system: SYSTEM_PROMPT, user: buildPrompt(text), schema: RESPONSE_SCHEMA },
+      { system: SYSTEM_PROMPT, user: buildPrompt(text) },
       (raw) => toFilters(parseJson(raw), text),
       signal,
     );
@@ -371,7 +350,7 @@ export interface AiKeyTestResult {
 
 /**
  * « Tester la connexion Gemini » : même course parallèle que la recherche
- * (`gemini-2.5-flash` / `gemini-3.8-flash`, 12 s) ; affiche le modèle gagnant
+ * (`gemini-3.5-flash-lite` / `gemini-3.8-flash`, 12 s) ; affiche le modèle gagnant
  * et son temps de réponse réel, sinon le statut HTTP exact.
  */
 export async function testAiKey(candidate?: string): Promise<AiKeyTestResult> {
