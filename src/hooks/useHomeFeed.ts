@@ -19,12 +19,12 @@ import {
   type DiscoveryItem,
 } from '@/services/discovery';
 import { onSyncApplied } from '@/services/sync/syncEngine';
-import { listFavorites, listHistory } from '@/storage/libraryRepository';
+import { listHistory } from '@/storage/libraryRepository';
+import { useFavorites, useWatchLater } from '@/store/userListsStore';
 import { getProgressMap, type ProgressMap } from '@/storage/progressRepository';
 import type { LibraryItem } from '@/types/models';
 
 interface Library {
-  favorites: LibraryItem[];
   history: LibraryItem[];
   progress: ProgressMap;
 }
@@ -37,18 +37,18 @@ interface Library {
 export function useHomeFeed(profileId: string) {
   const [catalog, setCatalog] = useState<DiscoveryCatalog | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [library, setLibrary] = useState<Library>({ favorites: [], history: [], progress: {} });
+  const [stored, setStored] = useState<Library>({ history: [], progress: {} });
+  // ❤️ / 🔖 : store de listes (mis à jour instantanément, et par la synchro du foyer).
+  const favorites = useFavorites();
+  const watchLater = useWatchLater();
+  const library = useMemo(() => ({ ...stored, favorites, watchLater }), [stored, favorites, watchLater]);
   const [trending, setTrending] = useState<DiscoveryItem[]>([]);
   const [heroDetails, setHeroDetails] = useState<Record<string, DiscoveryItem>>({});
   const [similar, setSimilar] = useState<{ seedKey: string; items: DiscoveryItem[] } | null>(null);
 
   const reloadLibrary = useCallback(async () => {
-    const [favorites, history, progress] = await Promise.all([
-      listFavorites(profileId),
-      listHistory(profileId),
-      getProgressMap(profileId),
-    ]);
-    setLibrary({ favorites, history, progress });
+    const [history, progress] = await Promise.all([listHistory(profileId), getProgressMap(profileId)]);
+    setStored({ history, progress });
   }, [profileId]);
 
   // « Reprendre la lecture » et Ma Liste mis à jour dès qu'un autre appareil a synchronisé.
@@ -126,6 +126,8 @@ export function useHomeFeed(profileId: string) {
       continueItems: continueWatching(catalog, library.progress),
       live: liveShortcuts(catalog, library.favorites, library.history),
       myList: myList(catalog, library.favorites),
+      // 🔖 « À regarder plus tard » : mêmes règles que Ma Liste (titres présents et autorisés).
+      watchLater: myList(catalog, library.watchLater),
       // Films et séries ne sont jamais mélangés dans une même ligne.
       trendingMovies: trendingOf(trending, 'vod'),
       trendingSeries: trendingOf(trending, 'series'),

@@ -9,6 +9,8 @@ export const storageKeys = {
   /** Ancien stockage par profil (avant le partage) : migré puis ignoré. */
   legacyPlaylists: (profileId: string) => `${NS}:p:${profileId}:playlists`,
   favorites: (profileId: string) => `${NS}:p:${profileId}:favorites`,
+  /** 🔖 « À regarder plus tard » (films et séries), du plus récent au plus ancien. */
+  watchLater: (profileId: string) => `${NS}:p:${profileId}:watchLater`,
   history: (profileId: string) => `${NS}:p:${profileId}:history`,
   categoryLocks: (profileId: string, playlistId: string) =>
     `${NS}:p:${profileId}:locks:${playlistId}`,

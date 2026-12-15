@@ -51,6 +51,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="movies" options={{ title: 'Films' }} />
       <Tabs.Screen name="series" options={{ title: 'Séries' }} />
       <Tabs.Screen name="search" options={{ title: 'Recherche' }} />
+      <Tabs.Screen name="lists" options={{ title: 'Mes listes' }} />
       <Tabs.Screen name="playlists" options={{ title: 'Mes playlists' }} />
       <Tabs.Screen name="settings" options={{ title: 'Paramètres' }} />
     </Tabs>

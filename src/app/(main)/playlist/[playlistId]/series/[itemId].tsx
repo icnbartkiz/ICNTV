@@ -10,6 +10,7 @@ import { SegmentedTabs } from '@/components/SegmentedTabs';
 import { CastRow } from '@/components/media/CastRow';
 import { MediaHero } from '@/components/media/MediaHero';
 import { ShareMediaButton } from '@/components/media/ShareMediaModal';
+import { UserListButtons } from '@/components/media/UserListButtons';
 import { TrailerModal } from '@/components/media/TrailerModal';
 import { ErrorView, LoadingView } from '@/components/StateViews';
 import { useActiveProfile } from '@/context/ProfileContext';
@@ -27,7 +28,7 @@ import {
   type SeriesEpisode,
   type SeriesSeason,
 } from '@/services/metadata/mediaDetails';
-import { listFavorites, toggleFavorite } from '@/storage/libraryRepository';
+import { rememberLastEpisode } from '@/store/userListsStore';
 import {
   getProgressMap,
   progressKey,
@@ -63,7 +64,6 @@ export default function SeriesDetailScreen() {
   const [seasonNumber, setSeasonNumber] = useState<number | null>(null);
   const [enrichedSeasons, setEnrichedSeasons] = useState<Record<number, SeriesSeason>>({});
   const [progress, setProgress] = useState<ProgressMap>({});
-  const [favorite, setFavorite] = useState(false);
   const [trailer, setTrailer] = useState<string | null>(null);
   const trailerInfo = useTrailer(details);
 
@@ -86,16 +86,21 @@ export default function SeriesDetailScreen() {
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      void Promise.all([listFavorites(profile.id), getProgressMap(profile.id)]).then(([favs, prog]) => {
-        if (!active) return;
-        setFavorite(favs.some((f) => f.playlistId === p.playlistId && f.itemId === p.itemId && f.kind === 'series'));
-        setProgress(prog);
+      void getProgressMap(profile.id).then((prog) => {
+        if (active) setProgress(prog);
       });
       return () => {
         active = false;
       };
-    }, [profile.id, p.playlistId, p.itemId]),
+    }, [profile.id]),
   );
+
+  // Dernier épisode connu : « À regarder plus tard » se vide quand il est vu à plus de 90 %.
+  useEffect(() => {
+    if (!details) return;
+    const last = details.seasons.at(-1)?.episodes.at(-1);
+    rememberLastEpisode(p.playlistId, p.itemId, last?.id);
+  }, [details, p.playlistId, p.itemId]);
 
   const episodeProgress = useCallback(
     (e: SeriesEpisode): PlaybackProgress | undefined => progress[progressKey(p.playlistId, 'episode', e.id)],
@@ -225,13 +230,7 @@ export default function SeriesDetailScreen() {
                 media={details}
                 origin={{ playlistId: p.playlistId, itemId: p.itemId, categoryId: p.categoryId }}
               />
-              <Button
-                label={favorite ? '★ Retirer des favoris' : '☆ Favoris'}
-                variant="secondary"
-                onPress={() =>
-                  void toggleFavorite(profile.id, p.playlistId, item, gate.category?.name).then(setFavorite)
-                }
-              />
+              <UserListButtons entry={{ playlistId: p.playlistId, item, categoryName: gate.category?.name }} />
             </>
           }
         />

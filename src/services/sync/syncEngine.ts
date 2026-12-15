@@ -61,8 +61,10 @@ interface PlaylistEntity {
 }
 
 /**
- * Entités à plat, clés préfixées : `p:<profileId>`, `f:<profileId>|<itemKey>`,
- * `h:<profileId>|<itemKey>` (colonne `profiles`) et `pl:<playlistId>` (colonne `playlists`).
+ * Entités à plat, clés préfixées : `p:<profileId>`, `f:<profileId>|<itemKey>` (❤️ favoris),
+ * `w:<profileId>|<itemKey>` (🔖 à regarder plus tard), `h:<profileId>|<itemKey>`
+ * (colonne `profiles`) et `pl:<playlistId>` (colonne `playlists`).
+ * Une version antérieure de l'app conserve les entités `w:` qu'elle ne connaît pas.
  */
 type Entity = ProfileEntity | PlaylistEntity | LibraryItem;
 
@@ -231,11 +233,13 @@ async function collectLocal(): Promise<Record<string, Entity>> {
       entities[`pl:${playlist.id}`] = { playlist, secret };
     }),
     ...profiles.map(async (profile) => {
-      const [favorites, history] = await Promise.all([
+      const [favorites, watchLater, history] = await Promise.all([
         readJson<LibraryItem[]>(storageKeys.favorites(profile.id), []),
+        readJson<LibraryItem[]>(storageKeys.watchLater(profile.id), []),
         readJson<LibraryItem[]>(storageKeys.history(profile.id), []),
       ]);
       favorites.forEach((i) => (entities[`f:${profile.id}|${libraryKey(i)}`] = i));
+      watchLater.forEach((i) => (entities[`w:${profile.id}|${libraryKey(i)}`] = i));
       history.forEach((i) => (entities[`h:${profile.id}|${libraryKey(i)}`] = i));
     }),
   ]);
@@ -256,7 +260,7 @@ async function applyLocal(
   };
   const profileChanges = changed('p:');
   const playlistChanges = changed('pl:');
-  const libraryChanges = [...changed('f:'), ...changed('h:')];
+  const libraryChanges = [...changed('f:'), ...changed('w:'), ...changed('h:')];
   if (!profileChanges.length && !playlistChanges.length && !libraryChanges.length) return { profiles: false, library: false };
 
   applying = true;
@@ -276,7 +280,7 @@ async function applyLocal(
         if (!entity) {
           // Profil supprimé sur un autre appareil.
           await Promise.all([profilePinStore.set(id, null), parentalPinStore.set(id, null)]).catch(() => undefined);
-          await removeKeys([storageKeys.favorites(id), storageKeys.history(id), storageKeys.progress(id)]);
+          await removeKeys([storageKeys.favorites(id), storageKeys.watchLater(id), storageKeys.history(id), storageKeys.progress(id)]);
           continue;
         }
         const before = local[k] as ProfileEntity | undefined;
@@ -300,7 +304,7 @@ async function applyLocal(
       await writeJson(storageKeys.allPlaylists, list);
     }
 
-    // Favoris / historique : par profil, du plus récent au plus ancien.
+    // Favoris / à regarder plus tard / historique : par profil, du plus récent au plus ancien.
     if (libraryChanges.length) {
       const touched = new Set(libraryChanges.map((k) => `${k.slice(0, 2)}${k.slice(2).split('|')[0]}`));
       for (const t of touched) {
@@ -309,7 +313,12 @@ async function applyLocal(
           .filter(([k]) => k.startsWith(`${kind}${profileId}|`))
           .map(([, e]) => e as LibraryItem)
           .sort((a, b) => b.at - a.at);
-        const key = kind === 'f:' ? storageKeys.favorites(profileId) : storageKeys.history(profileId);
+        const key =
+          kind === 'f:'
+            ? storageKeys.favorites(profileId)
+            : kind === 'w:'
+              ? storageKeys.watchLater(profileId)
+              : storageKeys.history(profileId);
         await writeJson(key, kind === 'h:' ? items.slice(0, HISTORY_LIMIT) : items);
       }
     }
@@ -638,7 +647,7 @@ let householdTimer: ReturnType<typeof setTimeout> | null = null;
 let progressTimer: ReturnType<typeof setTimeout> | null = null;
 
 const SYNCED_KEYS = (key: string) =>
-  key === storageKeys.profiles || key === storageKeys.allPlaylists || /:favorites$|:history$/.test(key);
+  key === storageKeys.profiles || key === storageKeys.allPlaylists || /:favorites$|:watchLater$|:history$/.test(key);
 
 /** Envoi rapide des progressions (lecture en cours, pause, fermeture du lecteur). */
 export function flushProgressSoon() {

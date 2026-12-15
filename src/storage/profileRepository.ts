@@ -74,6 +74,7 @@ export async function deleteProfile(id: string): Promise<void> {
   await removeProfileFromPlaylists(id);
   await removeKeys([
     storageKeys.favorites(id),
+    storageKeys.watchLater(id),
     storageKeys.history(id),
     storageKeys.progress(id),
     ...playlists.map((p) => storageKeys.categoryLocks(id, p.id)),

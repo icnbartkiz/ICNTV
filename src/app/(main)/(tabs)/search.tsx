@@ -7,6 +7,7 @@ import { SegmentedTabs } from '@/components/SegmentedTabs';
 import { LoadingView } from '@/components/StateViews';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
 import { AiSearchPanel } from '@/components/search/AiSearchPanel';
+import { openQuickListMenu } from '@/components/media/QuickListMenu';
 import { SearchInputBar } from '@/components/search/SearchInputBar';
 import { useVoiceDictation } from '@/components/search/VoiceSearchButton';
 import { FilterChipRow, LANGUAGE_OPTIONS, type ChipOption } from '@/components/search/FilterChipRow';
@@ -256,6 +257,8 @@ const mediaCard = (d: DedupedMedia): RowCard => ({
   image: d.poster,
   rating: resolveRating(d.key, d.rating),
   onPress: () => openDetail(d),
+  // Appui long : ❤️ Favoris / 🔖 À regarder plus tard sans ouvrir la fiche.
+  onLongPress: () => openQuickListMenu({ playlistId: d.playlist.id, item: d.item, categoryName: d.categoryName }, d.title),
 });
 
 type Section = { key: string; title: string; variant: 'poster' | 'landscape'; cards: RowCard[] };

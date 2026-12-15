@@ -15,6 +15,7 @@ import { CategorySidebar } from '@/components/catalog/CategorySidebar';
 import { Focusable } from '@/components/Focusable';
 import { POSTER_TITLE_HEIGHT } from '@/components/FocusableCard';
 import { MediaPosterCard } from '@/components/media/MediaPosterCard';
+import { openQuickListMenu } from '@/components/media/QuickListMenu';
 import { LockedCategoryView } from '@/components/LockedCategoryView';
 import { EmptyView, ErrorView, LoadingView } from '@/components/StateViews';
 import { TextField } from '@/components/TextField';
@@ -27,7 +28,7 @@ import { useStableCallback } from '@/hooks/useStableCallback';
 import { getCategories, getCategoryItems } from '@/services/catalog';
 import { getMediaIndex, type IndexedMedia } from '@/services/mediaIndex';
 import { resolveRating } from '@/services/ratings';
-import { listFavorites } from '@/storage/libraryRepository';
+import { listItemKey, useFavoriteKeys, useWatchLaterKeys } from '@/store/userListsStore';
 import { getProgressMap, progressKey, progressRatio, type ProgressMap } from '@/storage/progressRepository';
 import { colors } from '@/theme';
 import { gridPerformance } from '@/utils/listPerformance';
@@ -115,7 +116,9 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
   const [search, setSearch] = useState('');
   const deferredSearch = useDebouncedValue(search, 250);
   const [gridWidth, setGridWidth] = useState(0);
-  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
+  // ❤️ / 🔖 : badges lus dans le store de listes (mis à jour instantanément).
+  const favoriteKeys = useFavoriteKeys();
+  const watchLaterKeys = useWatchLaterKeys();
   const [progress, setProgress] = useState<ProgressMap>({});
   const [sort, setSortState] = useState<CatalogSort>(lastSort[kind]);
   /** Note, année, date d'ajout de chaque titre (index de la playlist). */
@@ -144,20 +147,19 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
     [kind],
   );
 
-  // Badges favoris / progression, rafraîchis au retour d'une fiche ou du lecteur.
+  // Badges de progression, rafraîchis au retour d'une fiche ou du lecteur.
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      void Promise.all([listFavorites(profile.id), getProgressMap(profile.id)]).then(([favs, prog]) => {
+      void getProgressMap(profile.id).then((prog) => {
         if (!active) return;
-        setFavoriteIds(new Set(favs.filter((f) => f.playlistId === playlist.id && f.kind === kind).map((f) => f.itemId)));
         setProgress(prog);
         setRatingsTick((t) => t + 1);
       });
       return () => {
         active = false;
       };
-    }, [profile.id, playlist.id, kind]),
+    }, [profile.id]),
   );
 
   const loadItems = useCallback(
@@ -220,6 +222,10 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
   const openLockMenu = useStableCallback((category: Category) => lockMenu.openMenu(category));
   const openItem = useStableCallback((item: CatalogItem) =>
     openMediaDetail(playlist, item, selected?.id === ALL_ID ? undefined : selected?.name),
+  );
+  /** Appui long (doigt, ou OK maintenu à la télécommande) : ❤️ / 🔖 sans ouvrir la fiche. */
+  const quickMenu = useStableCallback((item: CatalogItem) =>
+    openQuickListMenu({ playlistId: playlist.id, item, categoryName: selected?.id === ALL_ID ? undefined : selected?.name }),
   );
 
   /** Catégorie affichée reverrouillée (écran quitté puis retrouvé) : contenu masqué. */
@@ -304,9 +310,11 @@ export function PosterBrowser({ playlist, kind }: PosterBrowserProps) {
             isTV={isTV}
             rating={infos.get(item.id)?.rating}
             subtitle={showYear ? (infos.get(item.id)?.year?.toString() ?? ' ') : undefined}
-            favorite={favoriteIds.has(item.id)}
+            favorite={favoriteKeys.has(listItemKey(playlist.id, item.kind, item.id))}
+            watchLater={watchLaterKeys.has(listItemKey(playlist.id, item.kind, item.id))}
             progress={kind === 'vod' ? progressRatio(progress[progressKey(playlist.id, 'vod', item.id)]) : undefined}
             onOpen={openItem}
+            onLongPress={quickMenu}
           />
         )}
       />

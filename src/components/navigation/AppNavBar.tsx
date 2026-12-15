@@ -8,7 +8,7 @@ import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { useActiveProfileOrNull, useProfileActions } from '@/context/ProfileContext';
 import { colors } from '@/theme';
 
-export type TabName = 'home' | 'search' | 'live' | 'movies' | 'series' | 'playlists' | 'settings';
+export type TabName = 'home' | 'search' | 'live' | 'movies' | 'series' | 'lists' | 'playlists' | 'settings';
 
 interface NavItem {
   name: TabName;
@@ -24,14 +24,15 @@ const ITEMS: Record<TabName, NavItem> = {
   live: { name: 'live', icon: '📺', label: 'Direct', short: 'Direct' },
   movies: { name: 'movies', icon: '🎬', label: 'Films', short: 'Films' },
   series: { name: 'series', icon: '🎞️', label: 'Séries', short: 'Séries' },
-  playlists: { name: 'playlists', icon: '📂', label: 'Playlists', short: 'Listes' },
+  lists: { name: 'lists', icon: '❤️', label: 'Mes listes (favoris, à regarder plus tard)', short: 'Mes listes' },
+  playlists: { name: 'playlists', icon: '📂', label: 'Playlists', short: 'Playlists' },
   settings: { name: 'settings', icon: '⚙️', label: 'Paramètres', short: 'Réglages' },
 };
 
 /** Mobile : toutes les destinations, libellés courts (même ordre que le rail TV). */
-const MOBILE_ORDER: TabName[] = ['home', 'search', 'live', 'movies', 'series', 'playlists', 'settings'];
+const MOBILE_ORDER: TabName[] = ['home', 'search', 'live', 'movies', 'series', 'lists', 'playlists', 'settings'];
 /** Android TV : rail latéral complet. */
-const TV_ORDER: TabName[] = ['home', 'search', 'live', 'movies', 'series', 'playlists', 'settings'];
+const TV_ORDER: TabName[] = ['home', 'search', 'live', 'movies', 'series', 'lists', 'playlists', 'settings'];
 
 /** Largeur fixe et permanente du rail TV : aucun re-layout au focus. */
 const RAIL_WIDTH = 84;

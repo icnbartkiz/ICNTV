@@ -15,9 +15,13 @@ export interface MediaPosterCardProps {
   /** Ligne sous le titre (année) ; `undefined` : pas de seconde ligne. */
   subtitle?: string;
   favorite: boolean;
+  /** 🔖 Dans « À regarder plus tard ». */
+  watchLater?: boolean;
   progress?: number;
   /** Identité stable attendue (`useStableCallback`). */
   onOpen: (item: CatalogItem) => void;
+  /** Appui long : menu rapide ❤️ / 🔖. Identité stable attendue. */
+  onLongPress?: (item: CatalogItem) => void;
 }
 
 /**
@@ -36,8 +40,10 @@ export const MediaPosterCard = memo(
     rating,
     subtitle,
     favorite,
+    watchLater,
     progress,
     onOpen,
+    onLongPress,
   }: MediaPosterCardProps) {
     return (
       <View style={{ width, height, marginBottom }}>
@@ -51,9 +57,10 @@ export const MediaPosterCard = memo(
           rating={rating}
           titleBelow
           subtitle={subtitle}
-          badge={favorite ? '⭐' : undefined}
+          badge={favorite ? '❤️' : watchLater ? '🔖' : undefined}
           progress={progress}
           onPress={() => onOpen(item)}
+          onLongPress={onLongPress ? () => onLongPress(item) : undefined}
           style={styles.fill}
         />
       </View>
@@ -70,8 +77,10 @@ export const MediaPosterCard = memo(
     prev.rating === next.rating &&
     prev.subtitle === next.subtitle &&
     prev.favorite === next.favorite &&
+    prev.watchLater === next.watchLater &&
     prev.progress === next.progress &&
-    prev.onOpen === next.onOpen,
+    prev.onOpen === next.onOpen &&
+    prev.onLongPress === next.onLongPress,
 );
 
 const styles = StyleSheet.create({

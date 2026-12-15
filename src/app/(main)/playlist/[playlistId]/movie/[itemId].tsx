@@ -7,6 +7,7 @@ import { CastButton } from '@/components/cast/CastDeviceModal';
 import { CastRow } from '@/components/media/CastRow';
 import { MediaHero } from '@/components/media/MediaHero';
 import { ShareMediaButton } from '@/components/media/ShareMediaModal';
+import { UserListButtons } from '@/components/media/UserListButtons';
 import { TrailerModal } from '@/components/media/TrailerModal';
 import { ErrorView, LoadingView } from '@/components/StateViews';
 import { useActiveProfile } from '@/context/ProfileContext';
@@ -17,7 +18,6 @@ import { usePinPrompt } from '@/hooks/usePinPrompt';
 import type { CastTarget } from '@/services/cast/castService';
 import { resolveStreamUrl } from '@/services/catalog';
 import { getMovieDetails, type MediaDetails, type PersonRef } from '@/services/metadata/mediaDetails';
-import { listFavorites, toggleFavorite } from '@/storage/libraryRepository';
 import { getProgress, progressKey, resumePosition, type PlaybackProgress } from '@/storage/progressRepository';
 import { colors } from '@/theme';
 import type { CatalogItem, ContentKind } from '@/types/models';
@@ -43,7 +43,6 @@ export default function MovieDetailScreen() {
 
   const [details, setDetails] = useState<MediaDetails | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [favorite, setFavorite] = useState(false);
   const [progress, setProgress] = useState<PlaybackProgress | null>(null);
   const [trailer, setTrailer] = useState<string | null>(null);
   const trailerInfo = useTrailer(details);
@@ -76,22 +75,17 @@ export default function MovieDetailScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gate.playlist]);
 
-  // Favori + position de reprise, relus au retour du lecteur.
+  // Position de reprise, relue au retour du lecteur (favoris / à regarder plus tard : store de listes).
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      void Promise.all([
-        listFavorites(profile.id),
-        getProgress(profile.id, progressKey(p.playlistId, 'vod', p.itemId)),
-      ]).then(([favs, prog]) => {
-        if (!active) return;
-        setFavorite(favs.some((f) => f.playlistId === p.playlistId && f.itemId === p.itemId && f.kind === (p.kind ?? 'vod')));
-        setProgress(prog);
+      void getProgress(profile.id, progressKey(p.playlistId, 'vod', p.itemId)).then((prog) => {
+        if (active) setProgress(prog);
       });
       return () => {
         active = false;
       };
-    }, [profile.id, p.playlistId, p.itemId, p.kind]),
+    }, [profile.id, p.playlistId, p.itemId]),
   );
 
   const playerParams = (restart: boolean): PlayerParams => ({
@@ -174,14 +168,8 @@ export default function MovieDetailScreen() {
                 media={details}
                 origin={{ playlistId: p.playlistId, itemId: p.itemId, categoryId: p.categoryId }}
               />
+              <UserListButtons entry={{ playlistId: p.playlistId, item, categoryName: gate.category?.name }} />
               <CastButton getTarget={castTarget} />
-              <Button
-                label={favorite ? '★ Retirer des favoris' : '☆ Favoris'}
-                variant="secondary"
-                onPress={() =>
-                  void toggleFavorite(profile.id, p.playlistId, item, gate.category?.name).then(setFavorite)
-                }
-              />
             </>
           }
         />

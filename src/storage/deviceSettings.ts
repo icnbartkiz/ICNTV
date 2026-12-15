@@ -21,6 +21,8 @@ export interface DeviceSettings {
   videoQuality: VideoQualityPreference;
   /** Économie de données / connexion faible : qualité plafonnée à SD. */
   dataSaver: boolean;
+  /** 🔖 Film (ou dernier épisode d'une série) vu à plus de 90 % : retiré de « À regarder plus tard ». */
+  autoCleanWatchLater: boolean;
   /** Version des réglages vidéo recommandés déjà appliquée (migration unique). */
   videoDefaultsVersion?: number;
 }
@@ -32,6 +34,7 @@ export const DEFAULT_DEVICE_SETTINGS: DeviceSettings = {
   trailerLanguage: 'fr',
   videoQuality: 'auto',
   dataSaver: false,
+  autoCleanWatchLater: true,
 };
 
 /**

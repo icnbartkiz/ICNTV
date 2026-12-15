@@ -48,6 +48,43 @@ export async function toggleFavorite(
   return added;
 }
 
+// --- Listes génériques (favoris, à regarder plus tard) ---------------------
+
+export type UserListName = 'favorites' | 'watchLater';
+
+const listKey = (profileId: string, list: UserListName) =>
+  list === 'favorites' ? storageKeys.favorites(profileId) : storageKeys.watchLater(profileId);
+
+export function readUserList(profileId: string, list: UserListName): Promise<LibraryItem[]> {
+  return readJson<LibraryItem[]>(listKey(profileId, list), []);
+}
+
+/**
+ * Ajoute (`add: true`) ou retire (`add: false`) un élément d'une liste, de façon
+ * sérialisée (deux appuis rapides ne s'écrasent jamais). Renvoie la liste écrite.
+ */
+export function setInUserList(
+  profileId: string,
+  list: UserListName,
+  playlistId: string,
+  item: CatalogItem,
+  add: boolean,
+  categoryName?: string,
+): Promise<LibraryItem[]> {
+  return updateJson<LibraryItem[]>(listKey(profileId, list), [], (current) => {
+    const rest = current.filter((f) => !sameItem(f, playlistId, item));
+    return add ? [toLibraryItem(playlistId, item, categoryName), ...rest] : rest;
+  });
+}
+
+/** Retire un élément par clé `${playlistId}:${kind}:${itemId}` (sans rien écrire s'il est absent). */
+export function removeFromUserList(profileId: string, list: UserListName, key: string): Promise<LibraryItem[]> {
+  return updateJson<LibraryItem[]>(listKey(profileId, list), [], (current) => {
+    const next = current.filter((f) => `${f.playlistId}:${f.kind}:${f.itemId}` !== key);
+    return next.length === current.length ? current : next;
+  });
+}
+
 // --- Historique -------------------------------------------------------------
 
 export function listHistory(profileId: string): Promise<LibraryItem[]> {
@@ -72,9 +109,10 @@ export function clearHistory(profileId: string): Promise<void> {
   return writeJson(storageKeys.history(profileId), []);
 }
 
-/** Retire favoris et historique liés à une playlist supprimée. */
+/** Retire favoris, « à regarder plus tard » et historique liés à une playlist supprimée. */
 export async function purgePlaylistFromLibrary(profileId: string, playlistId: string) {
   const keep = (list: LibraryItem[]) => list.filter((i) => i.playlistId !== playlistId);
   await updateJson<LibraryItem[]>(storageKeys.favorites(profileId), [], keep);
+  await updateJson<LibraryItem[]>(storageKeys.watchLater(profileId), [], keep);
   await updateJson<LibraryItem[]>(storageKeys.history(profileId), [], keep);
 }

@@ -2,10 +2,16 @@ import { View } from 'react-native';
 import { Stack, usePathname } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useHasActiveProfile } from '@/context/ProfileContext';
+import { useActiveProfileId, useHasActiveProfile } from '@/context/ProfileContext';
 import { CastMiniBar } from '@/components/cast/CastDeviceModal';
+import { QuickListMenuHost } from '@/components/media/QuickListMenu';
+import { showToast, ToastHost } from '@/components/ui/Toast';
 import { useCastReceiver } from '@/hooks/useCastReceiver';
+import { onWatchLaterAutoClean, useUserListsBootstrap } from '@/store/userListsStore';
 import { colors } from '@/theme';
+
+// 🔖 Élément vu jusqu'au bout : retiré de « À regarder plus tard » (toast au retour du lecteur).
+onWatchLaterAutoClean((title) => showToast(`✓ « ${title} » vu : retiré de « À regarder plus tard »`));
 
 /**
  * Routes nécessitant un profil actif (protégées par `Stack.Protected` dans le
@@ -17,6 +23,8 @@ export default function MainLayout() {
   const hasProfile = useHasActiveProfile();
   // Android TV : lecture envoyée depuis un téléphone du foyer (📡 Caster).
   useCastReceiver();
+  // ❤️ Favoris / 🔖 À regarder plus tard du profil actif, en mémoire (sélecteurs atomiques).
+  useUserListsBootstrap(useActiveProfileId());
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
   if (!hasProfile) return null;
@@ -46,6 +54,8 @@ export default function MainLayout() {
       </Stack>
       {/* Mobile : mini-contrôleur de diffusion (Chromecast, DLNA, TV ICNTV), au-dessus de la barre d'onglets. */}
       {pathname !== '/player' ? <CastMiniBar bottomOffset={insets.bottom + 74} /> : null}
+      <QuickListMenuHost />
+      {pathname !== '/player' ? <ToastHost bottomOffset={insets.bottom + 84} /> : null}
     </View>
   );
 }

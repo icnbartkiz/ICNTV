@@ -17,6 +17,8 @@ import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { VpnBadge } from '@/components/VpnBadge';
 import { HeroBanner } from '@/components/home/HeroBanner';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
+import { openQuickListMenu } from '@/components/media/QuickListMenu';
+import { toggleFavoriteWithToast } from '@/components/media/UserListButtons';
 import { SurpriseModal } from '@/components/home/SurpriseModal';
 import { useActiveProfile, useProfileActions } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
@@ -26,7 +28,7 @@ import { useVpnStatus } from '@/hooks/useVpnStatus';
 import { setSearchMode } from '@/services/ai/aiSearchStore';
 import { getDetails, type DiscoveryItem, type Suggestion } from '@/services/discovery';
 import { formatRating, resolveRating } from '@/services/ratings';
-import { toggleFavorite } from '@/storage/libraryRepository';
+import { useFavoriteKeys, useWatchLaterKeys } from '@/store/userListsStore';
 import { listPlaylists } from '@/storage/playlistRepository';
 import { colors } from '@/theme';
 import type { Playlist } from '@/types/models';
@@ -52,7 +54,7 @@ export default function HomeScreen() {
   const vpn = useVpnStatus();
   const feed = useHomeFeed(profile.id);
   /** Rail latéral TV ouvert : carrousel en pause, aucun vol de focus. */
-  const { catalog, library, rows, reloadLibrary } = feed;
+  const { catalog, library, rows } = feed;
 
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [surpriseOpen, setSurpriseOpen] = useState(false);
@@ -107,18 +109,18 @@ export default function HomeScreen() {
 
   // --- Actions --------------------------------------------------------------------
 
-  const favoriteKeys = useMemo(
-    () => new Set(library.favorites.map((f) => `${f.playlistId}:${f.kind}:${f.itemId}`)),
-    [library.favorites],
-  );
+  // ❤️ / 🔖 : store de listes (état instantané, synchronisé avec le foyer).
+  const favoriteKeys = useFavoriteKeys();
+  const watchLaterKeys = useWatchLaterKeys();
   const inList = useCallback((key: string) => favoriteKeys.has(key), [favoriteKeys]);
 
-  const toggleList = useCallback(
-    async (d: DiscoveryItem) => {
-      await toggleFavorite(profile.id, d.playlist.id, d.item, d.categoryName);
-      await reloadLibrary();
-    },
-    [profile.id, reloadLibrary],
+  const toggleList = useCallback((d: DiscoveryItem) => {
+    toggleFavoriteWithToast({ playlistId: d.playlist.id, item: d.item, categoryName: d.categoryName });
+  }, []);
+  /** Appui long (doigt ou OK télécommande) : menu rapide ❤️ Favoris / 🔖 À regarder plus tard. */
+  const quickMenu = useCallback(
+    (d: DiscoveryItem) => openQuickListMenu({ playlistId: d.playlist.id, item: d.item, categoryName: d.categoryName }, d.title),
+    [],
   );
 
   const play = useStableCallback((d: DiscoveryItem) => {
@@ -130,7 +132,7 @@ export default function HomeScreen() {
       .catch(() => null)
       .then((details) => playNow(d, details, library.progress));
   });
-  const toggleListAction = useStableCallback((d: DiscoveryItem) => void toggleList(d));
+  const toggleListAction = useStableCallback((d: DiscoveryItem) => toggleList(d));
   const openSurprise = useCallback(() => setSurpriseOpen(true), []);
 
   const launchSuggestion = (s: Suggestion) => {
@@ -180,7 +182,7 @@ export default function HomeScreen() {
         subtitle: [d.kind === 'series' ? 'Série' : 'Film', d.year].filter(Boolean).join(' · '),
         image: d.poster,
         rating,
-        badge: favoriteKeys.has(d.key) ? '✓' : d.hd ? 'HD' : undefined,
+        badge: favoriteKeys.has(d.key) ? '❤️' : watchLaterKeys.has(d.key) ? '🔖' : d.hd ? 'HD' : undefined,
         meta: [formatRating(rating), d.year ? String(d.year) : null, d.genres[0]].filter(Boolean).join('  ·  '),
         loadMeta: async () => {
           const details = await getDetails(d);
@@ -189,10 +191,10 @@ export default function HomeScreen() {
             .join('  ·  ');
         },
         onPress: () => openDetail(d),
-        onLongPress: () => void toggleList(d),
+        onLongPress: () => quickMenu(d),
       };
     },
-    [favoriteKeys, toggleList],
+    [favoriteKeys, watchLaterKeys, quickMenu],
   );
 
   const sections = useMemo(() => {
@@ -214,6 +216,8 @@ export default function HomeScreen() {
           onPress: () => resume(c),
         })),
       },
+      // Juste sous « Reprendre la lecture » (masquée tant qu'elle est vide).
+      { key: 'watch-later', title: '🔖 À regarder plus tard', variant: 'poster', cards: rows.watchLater.map(mediaCard) },
       {
         key: 'live',
         title: '📡 Chaînes favorites & récentes',
@@ -228,7 +232,7 @@ export default function HomeScreen() {
           onPress: () => zapTo(s),
         })),
       },
-      { key: 'mylist', title: '📌 Ma Liste', variant: 'poster', cards: rows.myList.map(mediaCard) },
+      { key: 'mylist', title: '❤️ Mes favoris', variant: 'poster', cards: rows.myList.map(mediaCard) },
       {
         key: 'trending-movies',
         title: trendingMovies ? '🔥 Tendances Films' : '⭐ Films les mieux notés',

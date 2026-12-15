@@ -77,6 +77,12 @@ export function PlaybackSection() {
         value={settings.dataSaver}
         onChange={(dataSaver) => void updateDeviceSettings({ dataSaver })}
       />
+      <ToggleRow
+        label="🔖 Nettoyer « À regarder plus tard »"
+        description="Un film (ou le dernier épisode d'une série) vu à plus de 90 % quitte la liste ; il reste dans vos Favoris."
+        value={settings.autoCleanWatchLater}
+        onChange={(autoCleanWatchLater) => void updateDeviceSettings({ autoCleanWatchLater })}
+      />
 
       <Text style={styles.label}>Format de flux Live TV</Text>
       <SegmentedTabs<LiveFormatPreference>
