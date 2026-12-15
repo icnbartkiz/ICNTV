@@ -17,6 +17,9 @@
  * - Prompt minimal : la phrase, au plus 60 noms de catégories du catalogue (les
  *   plus pertinents) et le schéma JSON attendu. Les critères hors schéma (année
  *   maximale, durée, programme EPG, thèmes) viennent du parseur local.
+ * - Intrigue décrite sans titre (« combat entre un dinosaure et un gorille ») :
+ *   Gemini renvoie `suggestedTitles` (8 titres exacts FR + EN au plus), placés
+ *   en tête des résultats par `applyAiFilters`.
  * - Les deux modèles en échec (ou clé refusée) : parseur local hors-ligne.
  */
 import { NetworkError, toNetworkError } from '../http';
@@ -248,11 +251,15 @@ export function pickPromptCategories(query: string, hints: readonly AiCategoryHi
 const LANGUAGES = ['ar', 'fr', 'en', 'es', 'tr', 'ko', 'ja', 'hi'] as const;
 
 /** Schéma JSON attendu, envoyé dans le prompt (aucun `responseSchema` dans `generationConfig`). */
-const SCHEMA_HINT = `{"contentType":"all|movie|series|live","genres":[${AI_GENRES.join('|')}],"excludedGenres":[…],"keywords":[mots-clés FR+EN du sujet ou du titre],"actor":string|null,"language":"${LANGUAGES.join('|')}"|null,"minYear":int|null,"minRating":0-10|null,"sortBy":"${AI_SORT_BY.join('|')}"}`;
+const SCHEMA_HINT = `{"contentType":"all|movie|series|live","genres":[${AI_GENRES.join('|')}],"excludedGenres":[…],"keywords":[mots-clés FR+EN du sujet ou du titre],"suggestedTitles":[titres exacts FR et EN, 8 max],"actor":string|null,"language":"${LANGUAGES.join('|')}"|null,"minYear":int|null,"minRating":0-10|null,"sortBy":"${AI_SORT_BY.join('|')}"}`;
 
 const SYSTEM_PROMPT =
   'Convertis la demande en filtres JSON pour un catalogue IPTV (films, séries, chaînes en direct). ' +
   "N'invente aucun critère : null ou [] si absent. Négations (sans, pas de) → excludedGenres. " +
+  "Si la demande décrit une intrigue, une scène, des personnages ou des créatures SANS nommer l'œuvre " +
+  '(ex. « combat entre un dinosaure et un gorille »), remplis suggestedTitles avec jusqu\'à 8 titres exacts ' +
+  'des œuvres correspondantes, en français ET en anglais (ex. ["Godzilla vs. Kong","Godzilla vs Kong","King Kong","Rampage"]), ' +
+  'et laisse keywords vide ([]). Sinon suggestedTitles = []. ' +
   'Réponds uniquement par un objet JSON conforme au schéma, sans texte autour.';
 
 function buildPrompt(query: string): string {
@@ -288,6 +295,7 @@ function toFilters(raw: unknown, query: string): AiFilters {
     includeGenres: o.genres,
     excludeGenres: o.excludedGenres,
     searchTerms: o.keywords,
+    suggestedTitles: o.suggestedTitles,
     actorName: o.actor,
     language: o.language,
     yearMin: o.minYear,

@@ -1,13 +1,10 @@
-import { useEffect, useState, type ReactNode, type RefObject } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View, type TextInputInstance } from 'react-native';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Image } from 'expo-image';
-import { LinearGradient } from 'expo-linear-gradient';
 
 import { Focusable } from '@/components/Focusable';
 import { LoadingView } from '@/components/StateViews';
-import { TextField } from '@/components/TextField';
-import { VoiceSearchButton, type useVoiceDictation } from '@/components/search/VoiceSearchButton';
 import { CHANNEL_ROW_HEIGHT, ChannelRow } from '@/components/live/ChannelRow';
 import { nowBadge, playLiveMatch } from '@/components/live/LiveQuickSearch';
 import {
@@ -22,7 +19,6 @@ import {
 } from '@/services/ai/aiFilters';
 import {
   runAiSearch,
-  setAiQuery,
   setAiResults,
   updateAiCriteria,
   useAiSearchStore,
@@ -58,6 +54,7 @@ const RESET_CRITERIA: Partial<AiFilters> = {
   themes: [],
   searchTerms: [],
   tmdbKeywordQueries: [],
+  suggestedTitles: [],
   actorName: null,
   yearMin: null,
   yearMax: null,
@@ -83,11 +80,20 @@ interface Chip {
 interface AiSearchPanelProps {
   profileId: string;
   sources: SearchSources | null;
-  isTV: boolean;
-  /** Champ de saisie (focus impératif de la dictée vocale). */
-  inputRef?: RefObject<TextInputInstance | null>;
-  /** Dictée vocale de l'écran Recherche (bouton « 🎙️ Dictée vocale »). */
-  voice?: ReturnType<typeof useVoiceDictation>;
+}
+
+/**
+ * Résultats déjà calculés pour un objet `filters` (critères identiques renvoyés
+ * par `aiQueryCache`) : une recherche répétée s'affiche sans recalcul.
+ */
+const resultsCache = new WeakMap<AiFilters, { sources: SearchSources; schedules: LiveSchedules | null; results: AiResults }>();
+
+/** « ✨ Titres identifiés par l'IA : Godzilla vs. Kong, King Kong… · 2 dans vos playlists ». */
+function suggestedLine(filters: AiFilters, results: AiResults | null): string | null {
+  if (filters.suggestedTitles.length === 0) return null;
+  const found = results?.suggestedFound;
+  const tail = found === undefined ? '' : found > 0 ? ` · ${found} dans vos playlists, affiché${found > 1 ? 's' : ''} en tête` : ' · aucun dans vos playlists';
+  return `✨ Titres identifiés par l'IA : ${filters.suggestedTitles.join(', ')}${tail}`;
 }
 
 /** Diagnostic du croisement TMDB (liste exacte des œuvres d'un thème). */
@@ -120,7 +126,7 @@ function statusBanner(status: AiStatus, total: number | null, applying: boolean)
     };
   }
   const count = applying || total === null ? 'filtrage en cours…' : `${total} titre${total > 1 ? 's' : ''} filtré${total > 1 ? 's' : ''}`;
-  const time = `${(status.durationMs / 1000).toFixed(1)} s`;
+  const time = status.cached ? 'cache, 0 ms' : `${(status.durationMs / 1000).toFixed(1)} s`;
   return status.source === 'gemini'
     ? { text: `✨ Traité par Gemini IA (${status.model ?? 'modèle inconnu'}, ${time}) · ${count}`, tone: 'ok' }
     : { text: `🧠 Traité par le moteur local · repli : ${status.reason ?? 'raison inconnue'} · ${count}`, tone: 'warn' };
@@ -132,8 +138,8 @@ function statusBanner(status: AiStatus, total: number | null, applying: boolean)
  * Tout l'état vit dans `aiSearchStore` : rien ici ne peut rebasculer l'écran
  * vers la recherche standard.
  */
-export function AiSearchPanel({ profileId, sources, isTV, inputRef, voice }: AiSearchPanelProps) {
-  const { aiQuery: text, aiCriteria: filters, aiStatus: status, aiResults } = useAiSearchStore();
+export function AiSearchPanel({ profileId, sources }: AiSearchPanelProps) {
+  const { aiCriteria: filters, aiStatus: status, aiResults } = useAiSearchStore();
   const busy = status.phase === 'analyzing';
   const submit = (query: string) => void runAiSearch(query);
   const [loadedSchedules, setLoadedSchedules] = useState<{ sources: SearchSources; schedules: LiveSchedules } | null>(null);
@@ -159,7 +165,15 @@ export function AiSearchPanel({ profileId, sources, isTV, inputRef, voice }: AiS
   useEffect(() => {
     if (!filters || !sources) return;
     let active = true;
-    applyAiFilters(sources.catalog, sources.channels, schedules, filters)
+    const hit = resultsCache.get(filters);
+    const compute =
+      hit && hit.sources === sources && hit.schedules === schedules
+        ? Promise.resolve(hit.results)
+        : applyAiFilters(sources.catalog, sources.channels, schedules, filters).then((r) => {
+            resultsCache.set(filters, { sources, schedules, results: r });
+            return r;
+          });
+    compute
       .catch((): AiResults => ({ movies: [], series: [], channels: [] }))
       .then((r) => {
         if (!active) return;
@@ -275,30 +289,6 @@ export function AiSearchPanel({ profileId, sources, isTV, inputRef, voice }: AiS
 
   return (
     <View style={styles.root}>
-      <View style={[styles.inputRow, !isTV && styles.inputColumn]}>
-        <TextField
-          ref={inputRef}
-          label=""
-          value={text}
-          onChangeText={setAiQuery}
-          onSubmitEditing={(e) => {
-            voice?.disarm();
-            submit(e.nativeEvent.text ?? text);
-          }}
-          onEndEditing={(e) => voice?.onEndEditing(e.nativeEvent.text ?? text)}
-          submitBehavior="blurAndSubmit"
-          placeholder="✨ Décrivez ce que vous voulez regarder…"
-          returnKeyType="search"
-          enterKeyHint="search"
-          autoCapitalize="sentences"
-          autoCorrect
-          hasTVPreferredFocus={isTV}
-          containerStyle={isTV ? styles.inputFlex : undefined}
-          accessibilityLabel="Recherche IA en langage naturel. Dictée vocale possible avec le micro du clavier ou de la télécommande."
-        />
-        {voice ? <VoiceSearchButton listening={voice.listening} onPress={voice.start} /> : null}
-        <LaunchButton isTV={isTV} busy={busy} onPress={() => submit(text)} />
-      </View>
       <Text style={styles.micHint}>🎙️ Dictée vocale : bouton ci-dessus ou touche micro de la télécommande.</Text>
 
       {banner ? (
@@ -392,6 +382,11 @@ export function AiSearchPanel({ profileId, sources, isTV, inputRef, voice }: AiS
                   </View>
                 ) : null}
                 {tmdbLine(results) ? <Text style={styles.muted}>{tmdbLine(results)}</Text> : null}
+                {suggestedLine(filters, results) ? (
+                  <View style={[styles.banner, styles.bannerOk]} accessibilityLiveRegion="polite">
+                    <Text style={styles.bannerText}>{suggestedLine(filters, results)}</Text>
+                  </View>
+                ) : null}
 
                 {results.channels.length > 0 ? (
                   <Section title={`📺 Chaînes en direct (${results.channels.length})`}>
@@ -430,67 +425,6 @@ export function AiSearchPanel({ profileId, sources, isTV, inputRef, voice }: AiS
           </>
         ) : null}
       </ScrollView>
-    </View>
-  );
-}
-
-/**
- * Bouton « Lancer la recherche IA » : dégradé violet, bordure lumineuse fine,
- * coins de 14 px, indicateur de chargement intégré.
- * - Mobile : AUCUNE ombre (`elevation` dessinait un rectangle sous les coins
- *   arrondis sur Android) ; le conteneur arrondi coupe dégradé et ripple.
- * - TV : `Focusable` dont le halo par défaut (ombre + elevation) est remplacé
- *   par une bordure blanche nette, sans déformation au zoom.
- */
-function LaunchButton({ isTV, busy, onPress }: { isTV: boolean; busy: boolean; onPress: () => void }) {
-  const content = (
-    <>
-      <LinearGradient
-        colors={LAUNCH_GRADIENT}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={styles.launchGradient}
-        pointerEvents="none"
-      />
-      <View style={styles.launchContent}>
-        {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.launchIcon}>✨</Text>}
-        <Text style={styles.launchText} numberOfLines={1}>
-          {busy ? 'Analyse IA en cours...' : 'Recherche IA'}
-        </Text>
-      </View>
-    </>
-  );
-  if (isTV || Platform.isTV) {
-    return (
-      <Focusable
-        // Jamais `disabled` pendant l'analyse : le focus resterait perdu (saut vers « Accueil »).
-        onPress={() => {
-          if (busy) return;
-          onPress();
-        }}
-        focusScale={1.04}
-        accessibilityLabel="Lancer la recherche IA"
-        accessibilityState={{ busy }}
-        style={[styles.launchBox, styles.launchTv]}
-        focusedStyle={styles.launchTvFocused}
-      >
-        {content}
-      </Focusable>
-    );
-  }
-  return (
-    <View style={styles.launchBox}>
-      <Pressable
-        onPress={onPress}
-        disabled={busy}
-        accessibilityRole="button"
-        accessibilityLabel="Lancer la recherche IA"
-        accessibilityState={{ busy, disabled: busy }}
-        android_ripple={{ color: 'rgba(255,255,255,0.22)', foreground: true }}
-        style={({ pressed }) => [styles.launchPressable, pressed && Platform.OS === 'ios' && styles.launchPressed]}
-      >
-        {content}
-      </Pressable>
     </View>
   );
 }
@@ -549,80 +483,14 @@ function MediaResult({ item, onPlay }: { item: DedupedMedia; onPlay: () => void 
   );
 }
 
-const LAUNCH_RADIUS = 14;
-const LAUNCH_GRADIENT = ['#6C47FF', '#7C3AED'] as const;
-const LAUNCH_BORDER = 'rgba(167, 139, 250, 0.55)';
-
 const styles = StyleSheet.create({
   root: {
     flex: 1,
     gap: 10,
   },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
   micHint: {
     color: colors.textMuted,
     fontSize: 13,
-  },
-  inputRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  inputColumn: {
-    flexDirection: 'column',
-    alignItems: 'stretch',
-  },
-  inputFlex: {
-    flex: 1,
-  },
-  /** Conteneur arrondi : coupe dégradé et ripple ; aucune ombre ni elevation. */
-  launchBox: {
-    minHeight: 50,
-    borderRadius: LAUNCH_RADIUS,
-    borderWidth: 1,
-    borderColor: LAUNCH_BORDER,
-    overflow: 'hidden',
-    backgroundColor: '#6C47FF',
-  },
-  launchPressable: {
-    minHeight: 48,
-    justifyContent: 'center',
-  },
-  launchPressed: {
-    opacity: 0.85,
-  },
-  launchGradient: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-  },
-  launchContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
-    paddingHorizontal: 22,
-    minHeight: 48,
-  },
-  launchIcon: {
-    fontSize: 18,
-    color: '#FFFFFF',
-  },
-  /** TV : bordure de 2 px constante (pas de saut de mise en page au focus). */
-  launchTv: {
-    borderWidth: 2,
-    justifyContent: 'center',
-  },
-  launchTvFocused: {
-    borderColor: '#FFFFFF',
-    shadowOpacity: 0,
-    elevation: 0,
   },
   empty: {
     gap: 4,
@@ -635,12 +503,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 21,
     fontWeight: '600',
-  },
-  launchText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '800',
-    letterSpacing: 0.2,
   },
   banner: {
     borderRadius: 10,

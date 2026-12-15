@@ -154,6 +154,11 @@ export interface AiFilters {
   searchTerms: string[];
   /** 1 à 3 mots-clés anglais courts pour `/search/keyword` TMDB. */
   tmdbKeywordQueries: string[];
+  /**
+   * Titres exacts (FR + EN, 8 au plus) identifiés par l'IA quand la demande décrit
+   * une intrigue, une scène ou des créatures sans nommer l'œuvre. Affichés en tête.
+   */
+  suggestedTitles: string[];
   /** Phrase courte (FR) expliquant ce qui a été compris. */
   explanation: string;
   /** Ordre des films / séries (« les mieux notés » = rating, « les plus récents » = year). */
@@ -175,6 +180,7 @@ export const EMPTY_AI_FILTERS: AiFilters = {
   themes: [],
   searchTerms: [],
   tmdbKeywordQueries: [],
+  suggestedTitles: [],
   explanation: '',
   sortBy: 'relevance',
 };
@@ -274,6 +280,7 @@ export function sanitizeAiFilters(raw: unknown): AiFilters {
     themes: toStrings(o.themes, 4).map(capitalize),
     searchTerms: toStrings(o.searchTerms, 24).map((t) => t.toLowerCase()),
     tmdbKeywordQueries: toStrings(o.tmdbKeywordQueries, 3).map((t) => t.toLowerCase()),
+    suggestedTitles: toStrings(o.suggestedTitles, 8),
     explanation: typeof o.explanation === 'string' ? o.explanation.trim().slice(0, 300) : '',
     sortBy: (AI_SORT_BY as readonly unknown[]).includes(o.sortBy) ? (o.sortBy as AiSortBy) : 'relevance',
   };
@@ -295,7 +302,8 @@ export function isEmptyFilters(f: AiFilters): boolean {
     f.titleKeywords.length === 0 &&
     f.themes.length === 0 &&
     f.searchTerms.length === 0 &&
-    f.tmdbKeywordQueries.length === 0
+    f.tmdbKeywordQueries.length === 0 &&
+    f.suggestedTitles.length === 0
   );
 }
 

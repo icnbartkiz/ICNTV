@@ -302,6 +302,41 @@ export async function clearCastPayload(syncCode: string, payloadId: string): Pro
   );
 }
 
+// --- Recommandations partagées au foyer -----------------------------------------------------
+
+/** Nombre maximal de fiches recommandées conservées dans `households.shared_recommendations`. */
+const MAX_SHARED_RECOMMENDATIONS = 30;
+
+/**
+ * Ajoute une fiche en tête de `households.shared_recommendations` (tableau JSON,
+ * la plus récente d'abord, 30 au plus, dédoublonnée par `id`). Comme
+ * `cast_payload`, `updated_at` n'est PAS modifié : la synchronisation des
+ * profils et playlists n'est pas perturbée.
+ */
+export async function addSharedRecommendation<T extends { id: string }>(syncCode: string, recommendation: T): Promise<void> {
+  const filter = `households?sync_code=eq.${encodeURIComponent(syncCode)}`;
+  const rows = await rest<{ shared_recommendations: unknown }[]>('GET', `${filter}&select=shared_recommendations`, { code: syncCode });
+  if (!rows?.length) throw new SupabaseError('http', 'Foyer introuvable : reconnectez cet appareil au Code Foyer.');
+  const current = Array.isArray(rows[0].shared_recommendations) ? (rows[0].shared_recommendations as { id?: unknown }[]) : [];
+  const next = [recommendation, ...current.filter((r) => r && r.id !== recommendation.id)].slice(0, MAX_SHARED_RECOMMENDATIONS);
+  await rest<unknown>('PATCH', filter, {
+    code: syncCode,
+    body: { shared_recommendations: next },
+    prefer: 'return=minimal',
+  });
+}
+
+/** Fiches recommandées par les appareils du foyer (la plus récente d'abord). */
+export async function fetchSharedRecommendations(syncCode: string, signal?: AbortSignal): Promise<unknown[]> {
+  const rows = await rest<{ shared_recommendations: unknown }[]>(
+    'GET',
+    `households?sync_code=eq.${encodeURIComponent(syncCode)}&select=shared_recommendations`,
+    { code: syncCode, signal },
+  );
+  const list = rows?.[0]?.shared_recommendations;
+  return Array.isArray(list) ? list : [];
+}
+
 // --- Historique de lecture ------------------------------------------------------------
 
 export type WatchMediaType = 'movie' | 'series';

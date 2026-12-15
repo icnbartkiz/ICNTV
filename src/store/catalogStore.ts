@@ -14,6 +14,7 @@
 import type { M3UEntry, M3UParseResult } from '@/services/m3uParser';
 import type { CatalogItem, ContentKind } from '@/types/models';
 import { forEachChunked } from '@/utils/chunked';
+import { cleanMediaTitle, normalizeForMatch } from '@/utils/mediaTitle';
 
 export interface M3UCatalogIndex {
   channelsByCategoryId: Map<string, M3UEntry[]>;
@@ -124,4 +125,30 @@ export function neighbourItem(items: readonly CatalogItem[], id: string | null |
   const i = findItemIndex(items, id);
   if (i === -1) return items[direction === 1 ? 0 : items.length - 1];
   return items[(i + direction + items.length) % items.length];
+}
+
+// --- Titres normalisés (recherche IA : `suggestedTitles`) -----------------------------------
+
+/** Élément titré du catalogue (film / série de `DiscoveryCatalog`). */
+interface Titled {
+  title: string;
+}
+
+const normalizedTitleIndexes = new WeakMap<readonly Titled[], string[]>();
+
+/** Forme comparable d'un titre IPTV : tags, année et ponctuation retirés (« Godzilla vs. Kong [4K] » → « godzillavskong »). */
+export const normalizeCatalogTitle = (title: string) => normalizeForMatch(cleanMediaTitle(title).title);
+
+/**
+ * `normalizedTitle` de chaque élément, calculé UNE seule fois par liste
+ * (même position que dans `items`). Une liste rechargée (nouvel objet)
+ * produit un nouvel index ; l'ancien est libéré avec elle.
+ */
+export function getNormalizedTitles(items: readonly Titled[]): string[] {
+  let index = normalizedTitleIndexes.get(items);
+  if (!index) {
+    index = items.map((item) => normalizeCatalogTitle(item.title));
+    normalizedTitleIndexes.set(items, index);
+  }
+  return index;
 }

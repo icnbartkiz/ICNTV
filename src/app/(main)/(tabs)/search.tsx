@@ -5,10 +5,10 @@ import { router, useFocusEffect, useIsFocused, useLocalSearchParams } from 'expo
 import { Screen, TAB_EDGES } from '@/components/Screen';
 import { SegmentedTabs } from '@/components/SegmentedTabs';
 import { LoadingView } from '@/components/StateViews';
-import { TextField } from '@/components/TextField';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
 import { AiSearchPanel } from '@/components/search/AiSearchPanel';
-import { useVoiceDictation, VoiceSearchButton } from '@/components/search/VoiceSearchButton';
+import { SearchInputBar } from '@/components/search/SearchInputBar';
+import { useVoiceDictation } from '@/components/search/VoiceSearchButton';
 import { FilterChipRow, LANGUAGE_OPTIONS, type ChipOption } from '@/components/search/FilterChipRow';
 import { Focusable } from '@/components/Focusable';
 import { KeyboardSafeContainer } from '@/components/ui/KeyboardSafeContainer';
@@ -17,7 +17,7 @@ import { setAiCategoryNames } from '@/services/ai/aiSearchService';
 import { useVoiceKey } from '@/services/voiceSearch';
 import { PeopleRow } from '@/components/search/PeopleRow';
 import { useActiveProfile } from '@/context/ProfileContext';
-import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { sourcesLabel, type DedupedMedia } from '@/services/mediaDedup';
 import { hasTmdbKey, searchTmdbPeople, tmdbImage, type TmdbPersonHit } from '@/services/metadata/tmdb';
@@ -47,8 +47,6 @@ const TYPE_OPTIONS: ChipOption<SearchType>[] = [
   { value: 'live', label: '📺 Chaînes' },
 ];
 
-/** Délai de saisie avant recalcul : la frappe ne bloque jamais le thread JS. */
-const QUERY_DEBOUNCE_MS = 250;
 const PEOPLE_DEBOUNCE_MS = 300;
 const MAX_PEOPLE = 12;
 
@@ -61,13 +59,15 @@ export default function SearchScreen() {
   const { isTV } = useDeviceType();
   const params = useLocalSearchParams<{ mode?: string; q?: string }>();
   // Mode verrouillé dans un store dédié : seul un appui sur un onglet le change.
-  const { searchMode: mode } = useAiSearchStore();
+  const { searchMode: mode, aiQuery, aiStatus } = useAiSearchStore();
+  const aiBusy = aiStatus.phase === 'analyzing';
   // Ouverture depuis l'accueil (`?mode=ai`, phrase optionnelle `q`).
   useEffect(() => {
     if (params.mode !== 'ai') return;
     setSearchMode('ai');
     if (params.q?.trim()) void runAiSearch(params.q);
   }, [params.mode, params.q]);
+  // Texte déjà « posé » par `SearchInputBar` (250 ms sans frappe) : aucun recalcul à chaque touche.
   const [query, setQuery] = useState('');
 
   // Dictée vocale : bouton « 🎙️ Dictée vocale » ou touche micro / recherche de la télécommande
@@ -79,7 +79,12 @@ export default function SearchScreen() {
   });
   const screenFocused = useIsFocused();
   useVoiceKey(screenFocused, voice.start);
-  const deferredQuery = useDebouncedValue(query, QUERY_DEBOUNCE_MS);
+  // Callbacks d'identité stable : `SearchInputBar` (React.memo) n'est redessinée que par ses vraies données.
+  const onVoicePress = useStableCallback(() => voice.start());
+  const onVoiceEndEditing = useStableCallback((text: string) => voice.onEndEditing(text));
+  const onVoiceDisarm = useStableCallback(() => voice.disarm());
+  const submitAi = useStableCallback((text: string) => void runAiSearch(text));
+  const deferredQuery = query;
   const [filters, setFilters] = useState<SearchFilters>(NO_SEARCH_FILTERS);
   const filtered = hasSearchFilters(filters);
   const [sources, setSources] = useState<SearchSources | null>(null);
@@ -165,27 +170,25 @@ export default function SearchScreen() {
       <KeyboardSafeContainer scroll={false} contentContainerStyle={styles.content}>
       {isTV ? <Text style={styles.tvTitle}>Recherche</Text> : null}
       <SegmentedTabs options={MODE_OPTIONS} value={mode} onChange={setSearchMode} changeOnFocus={false} />
+      <SearchInputBar
+        // Un champ par mode : chaque brouillon garde son texte et son focus initial.
+        key={mode}
+        mode={mode}
+        isTV={isTV}
+        value={mode === 'ai' ? aiQuery : query}
+        onCommit={mode === 'ai' ? setAiQuery : setQuery}
+        onSubmit={mode === 'ai' ? submitAi : undefined}
+        busy={mode === 'ai' && aiBusy}
+        inputRef={searchInputRef}
+        listening={voice.listening}
+        onVoicePress={onVoicePress}
+        onVoiceEndEditing={onVoiceEndEditing}
+        onVoiceDisarm={onVoiceDisarm}
+      />
       {mode === 'ai' ? (
-        <AiSearchPanel profileId={profile.id} sources={sources} isTV={isTV} inputRef={searchInputRef} voice={voice} />
+        <AiSearchPanel profileId={profile.id} sources={sources} />
       ) : (
         <>
-        <View style={styles.searchRow}>
-        <TextField
-          ref={searchInputRef}
-          containerStyle={styles.searchField}
-          label=""
-          value={query}
-          onChangeText={setQuery}
-          onEndEditing={(e) => voice.onEndEditing(e.nativeEvent.text ?? query)}
-          placeholder="🔍 Chaîne, film ou série…"
-          autoFocus={!isTV}
-          hasTVPreferredFocus={isTV}
-          returnKeyType="search"
-          autoCapitalize="none"
-          accessibilityLabel="Rechercher dans les chaînes, films et séries"
-        />
-        <VoiceSearchButton listening={voice.listening} onPress={voice.start} />
-        </View>
         <FilterChipRow label="Type" options={TYPE_OPTIONS} value={filters.type} onChange={(type) => setFilters((f) => ({ ...f, type }))} />
         <FilterChipRow
           label="Langue"
@@ -289,14 +292,6 @@ function buildSections(results: ReturnType<typeof searchAll> | null): Section[] 
 }
 
 const styles = StyleSheet.create({
-  searchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  searchField: {
-    flex: 1,
-  },
   content: {
     gap: 12,
   },

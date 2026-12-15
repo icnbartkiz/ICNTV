@@ -6,6 +6,7 @@ import { Button } from '@/components/Button';
 import { CastButton } from '@/components/cast/CastDeviceModal';
 import { CastRow } from '@/components/media/CastRow';
 import { MediaHero } from '@/components/media/MediaHero';
+import { ShareMediaButton } from '@/components/media/ShareMediaModal';
 import { TrailerModal } from '@/components/media/TrailerModal';
 import { ErrorView, LoadingView } from '@/components/StateViews';
 import { useActiveProfile } from '@/context/ProfileContext';
@@ -169,6 +170,10 @@ export default function MovieDetailScreen() {
                   onPress={() => setTrailer(trailerInfo.youtubeId ?? null)}
                 />
               ) : null}
+              <ShareMediaButton
+                media={details}
+                origin={{ playlistId: p.playlistId, itemId: p.itemId, categoryId: p.categoryId }}
+              />
               <CastButton getTarget={castTarget} />
               <Button
                 label={favorite ? '★ Retirer des favoris' : '☆ Favoris'}

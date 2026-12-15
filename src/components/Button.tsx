@@ -1,4 +1,5 @@
-import { ActivityIndicator, StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
+import type { Ref } from 'react';
+import { ActivityIndicator, StyleSheet, Text, type HostInstance, type StyleProp, type ViewStyle } from 'react-native';
 
 import { Focusable } from './Focusable';
 import { colors } from '@/theme';
@@ -15,6 +16,8 @@ export interface ButtonProps {
   style?: StyleProp<ViewStyle>;
   /** Focus D-Pad / clavier reçu. */
   onFocus?: () => void;
+  /** Vue native (focus impératif TV : rendre le focus après une modale). */
+  ref?: Ref<HostInstance>;
 }
 
 const BACKGROUNDS: Record<Variant, string> = {
@@ -33,9 +36,11 @@ export function Button({
   hasTVPreferredFocus,
   style,
   onFocus,
+  ref,
 }: ButtonProps) {
   return (
     <Focusable
+      ref={ref}
       // Chargement : le bouton n'est PAS désactivé (il garderait mal le focus sur Android TV),
       // les appuis supplémentaires sont ignorés et un indicateur remplace le libellé.
       onPress={() => {

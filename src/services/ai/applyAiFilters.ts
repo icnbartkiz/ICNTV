@@ -36,6 +36,7 @@ import {
 import { resolveRating } from '../ratings';
 import type { ChannelHit } from '../search';
 import { dedupeMedia, type DedupedMedia } from '../mediaDedup';
+import { getNormalizedTitles, normalizeCatalogTitle } from '@/store/catalogStore';
 
 export interface AiResults {
   /** Une entrée par œuvre (variantes [FR] / [4K] / autres playlists regroupées). */
@@ -48,6 +49,8 @@ export interface AiResults {
   tmdbConfirmed?: number;
   /** Croisement TMDB : utilisé, ou raison pour laquelle il ne l'a pas été. */
   tmdb?: TmdbStatus;
+  /** Œuvres (dédoublonnées) du catalogue correspondant aux `suggestedTitles` de l'IA, placées en tête. */
+  suggestedFound?: number;
 }
 
 /**
@@ -227,6 +230,28 @@ function themeRequirements(f: AiFilters): ThemeRequirement[] {
   return f.themes.map((label) => ({ label, genre: themeGenre(label), terms: prepareTerms(themeTerms(label) ?? f.searchTerms) }));
 }
 
+// --- Titres identifiés par l'IA (`suggestedTitles`) ---------------------------------------
+
+/** Longueur minimale d'un titre suggéré pour accepter un préfixe (« rampage » → « Rampage : Hors de contrôle »). */
+const PREFIX_MIN_LENGTH = 6;
+
+/**
+ * Rang (0 = premier titre suggéré) du titre normalisé dans les suggestions de
+ * l'IA, `-1` s'il n'y figure pas. Égalité stricte, ou préfixe pour les titres longs.
+ */
+function suggestionRank(normalizedTitle: string, suggestions: readonly string[]): number {
+  if (!normalizedTitle) return -1;
+  for (let i = 0; i < suggestions.length; i++) {
+    const s = suggestions[i];
+    if (normalizedTitle === s || (s.length >= PREFIX_MIN_LENGTH && normalizedTitle.startsWith(s))) return i;
+  }
+  return -1;
+}
+
+/** Suggestions de l'IA normalisées comme les titres du catalogue (dédoublonnées, ordre conservé). */
+export const normalizeSuggestions = (titles: readonly string[]) =>
+  [...new Set(titles.map(normalizeCatalogTitle).filter((t) => t.length >= 2))];
+
 // --- Films & séries ---------------------------------------------------------------------
 
 function filterMedia(
@@ -236,18 +261,32 @@ function filterMedia(
   tmdb: Map<string, TmdbEvidence>,
   /** TMDB a fourni la liste exacte des œuvres du thème : les indices faibles ne suffisent plus. */
   tmdbAuthoritative: boolean,
-): DiscoveryItem[] {
-  if (f.contentType === 'live') return [];
+): { items: DiscoveryItem[]; suggestedKeys: Set<string> } {
+  if (f.contentType === 'live') return { items: [], suggestedKeys: new Set() };
+  // Titres identifiés par l'IA : comparés au `normalizedTitle` pré-calculé du catalogue.
+  const suggestions = normalizeSuggestions(f.suggestedTitles);
+  const normalizedTitles = suggestions.length ? getNormalizedTitles(catalog.items) : null;
+  type Pinned = { item: DiscoveryItem; rank: number; rating: number };
+  const pinned: Pinned[] = [];
   const titleTokens = f.titleKeywords.flatMap(queryTokens);
   const themes = themeRequirements(f);
   const bonusTerms = prepareTerms(f.searchTerms);
   type Scored = { item: DiscoveryItem; score: number; rating: number };
   const scored: Scored[] = [];
 
-  for (const item of catalog.items) {
+  for (let index = 0; index < catalog.items.length; index++) {
+    const item = catalog.items[index];
     // 1. Filtres durs (type, acteur, période, note, durée, titre).
     if (f.contentType === 'movie' && item.kind !== 'vod') continue;
     if (f.contentType === 'series' && item.kind !== 'series') continue;
+    // 1 bis. Titre identifié par l'IA : retenu en priorité, sans les autres critères.
+    if (normalizedTitles) {
+      const rank = suggestionRank(normalizedTitles[index], suggestions);
+      if (rank >= 0) {
+        pinned.push({ item, rank, rating: resolveRating(item.key, item.rating) ?? 0 });
+        continue;
+      }
+    }
     if (actorKeys && !actorKeys.has(item.key)) continue;
     if (f.yearMin && (!item.year || item.year < f.yearMin)) continue;
     if (f.yearMax && (!item.year || item.year > f.yearMax)) continue;
@@ -306,7 +345,10 @@ function filterMedia(
 
     scored.push({ item, score, rating });
   }
-  return scored
+  // Avec des titres identifiés, le reste du catalogue n'est gardé que s'il correspond réellement à un critère.
+  const rest = suggestions.length ? scored.filter((s) => s.score > 0) : scored;
+  const head = pinned.sort((a, b) => a.rank - b.rank || b.rating - a.rating || (b.item.year ?? 0) - (a.item.year ?? 0)).map((p) => p.item);
+  const tail = rest
     .sort((a, b) => {
       const byYear = (b.item.year ?? 0) - (a.item.year ?? 0);
       if (f.sortBy === 'rating') return b.rating - a.rating || b.score - a.score || byYear;
@@ -314,6 +356,7 @@ function filterMedia(
       return b.score - a.score || b.rating - a.rating || byYear;
     })
     .map((s) => s.item);
+  return { items: [...head, ...tail], suggestedKeys: new Set(head.map((i) => i.key)) };
 }
 
 // --- Chaînes en direct ---------------------------------------------------------------------
@@ -387,7 +430,8 @@ export async function applyAiFilters(
     crossWithTmdb(catalog, f).catch((): TmdbCross => ({ evidence: new Map(), status: 'unavailable' })),
   ]);
   const tmdb = cross.evidence;
-  const media = dedupeMedia(filterMedia(catalog, f, actorKeys, tmdb, cross.status === 'keywords'));
+  const filtered = filterMedia(catalog, f, actorKeys, tmdb, cross.status === 'keywords');
+  const media = dedupeMedia(filtered.items);
   const movies = media.filter((m) => m.kind === 'vod').slice(0, MEDIA_LIMIT);
   const series = media.filter((m) => m.kind === 'series').slice(0, MEDIA_LIMIT);
   return {
@@ -397,5 +441,6 @@ export async function applyAiFilters(
     actorNotFound: !!actorKeys && actorKeys.size === 0,
     tmdbConfirmed: [...movies, ...series].filter((m) => [m, ...m.alternatives].some((v) => tmdb.has(v.key))).length,
     tmdb: cross.status,
+    suggestedFound: media.filter((m) => [m, ...m.alternatives].some((v) => filtered.suggestedKeys.has(v.key))).length,
   };
 }

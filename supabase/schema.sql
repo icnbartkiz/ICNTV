@@ -22,7 +22,7 @@ as $$
   select upper(coalesce(current_setting('request.headers', true)::json ->> 'x-household-code', ''))
 $$;
 
--- --- Foyers : { id, sync_code, email, pin_hash, profiles, playlists, updated_at, cast_payload } ---
+-- --- Foyers : { id, sync_code, email, pin_hash, profiles, playlists, updated_at, cast_payload, shared_recommendations } ---
 -- (`email` et `pin_hash` existent dans le schéma mais ne sont pas utilisés par l'app.)
 
 create table if not exists public.households (
@@ -33,7 +33,8 @@ create table if not exists public.households (
   profiles jsonb not null default '{}'::jsonb,
   playlists jsonb not null default '{}'::jsonb,
   updated_at timestamptz not null default now(),
-  cast_payload jsonb
+  cast_payload jsonb,
+  shared_recommendations jsonb default '[]'::jsonb
 );
 
 -- Table créée auparavant : colonnes manquantes ajoutées.
@@ -47,6 +48,9 @@ alter table public.households add column if not exists updated_at timestamptz de
 -- Cast depuis le mobile : commande de lecture lue par la TV ICNTV du foyer
 -- ({ id, url, title, kind, position_seconds, sent_at, params }).
 alter table public.households add column if not exists cast_payload jsonb;
+-- Fiches Film / Série recommandées depuis un appareil (« Recommander au Foyer »),
+-- la plus récente d'abord : [{ id, kind, title, year, tmdb_id, poster, rating, share_url, shared_at, … }].
+alter table public.households add column if not exists shared_recommendations jsonb default '[]'::jsonb;
 update public.households set id = gen_random_uuid() where id is null;
 create unique index if not exists households_id_key on public.households (id);
 create unique index if not exists households_sync_code_key on public.households (sync_code);
