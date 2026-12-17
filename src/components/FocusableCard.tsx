@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react';
+import { memo, useRef, useState, type Ref } from 'react';
 import {
   Animated,
   Platform,
@@ -6,6 +6,7 @@ import {
   StyleSheet,
   Text,
   View,
+  type HostInstance,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -50,6 +51,8 @@ export interface FocusableCardProps {
    * Réserver `POSTER_TITLE_HEIGHT` (×2 avec sous-titre) sous l'affiche.
    */
   titleBelow?: boolean;
+  /** Vue native (focus impératif TV : carte voisine après un retrait). Hors comparaison `memo`. */
+  ref?: Ref<HostInstance>;
 }
 
 /** Hauteur d'une ligne de titre sous l'affiche (`titleBelow`). */
@@ -121,6 +124,7 @@ export const FocusableCard = memo(function FocusableCard({
   imageFit = 'cover',
   onFocus,
   titleBelow = false,
+  ref,
 }: FocusableCardProps) {
   const [focused, setFocused] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
@@ -145,6 +149,7 @@ export const FocusableCard = memo(function FocusableCard({
 
   return (
     <Pressable
+      ref={ref}
       onPress={onPress}
       onLongPress={onLongPress}
       onFocus={() => {

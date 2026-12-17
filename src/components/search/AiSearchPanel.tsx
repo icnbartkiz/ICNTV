@@ -26,7 +26,7 @@ import {
 } from '@/services/ai/aiSearchStore';
 import { removeTheme } from '@/services/ai/aiThemes';
 import { LANGUAGE_LABELS } from '@/services/catalog/languageDetector';
-import { applyAiFilters, wantsLive, type AiResults } from '@/services/ai/applyAiFilters';
+import { applyAiFilters, wantsLive, type AiResults, type MatchReason } from '@/services/ai/applyAiFilters';
 import { getDetails, type DiscoveryItem } from '@/services/discovery';
 import { sourcesLabel, type DedupedMedia } from '@/services/mediaDedup';
 import { loadLiveSchedules, type LiveSchedules } from '@/services/liveSearch';
@@ -55,6 +55,7 @@ const RESET_CRITERIA: Partial<AiFilters> = {
   searchTerms: [],
   tmdbKeywordQueries: [],
   suggestedTitles: [],
+  plotKeywords: [],
   actorName: null,
   yearMin: null,
   yearMax: null,
@@ -88,12 +89,12 @@ interface AiSearchPanelProps {
  */
 const resultsCache = new WeakMap<AiFilters, { sources: SearchSources; schedules: LiveSchedules | null; results: AiResults }>();
 
-/** « ✨ Titres identifiés par l'IA : Godzilla vs. Kong, King Kong… · 2 dans vos playlists ». */
+/** « ✨ Suggestions IA : Sans plus attendre, Ma vie sans moi… · 2 dans vos playlists ». */
 function suggestedLine(filters: AiFilters, results: AiResults | null): string | null {
   if (filters.suggestedTitles.length === 0) return null;
   const found = results?.suggestedFound;
   const tail = found === undefined ? '' : found > 0 ? ` · ${found} dans vos playlists, affiché${found > 1 ? 's' : ''} en tête` : ' · aucun dans vos playlists';
-  return `✨ Titres identifiés par l'IA : ${filters.suggestedTitles.join(', ')}${tail}`;
+  return `✨ Suggestions IA : ${filters.suggestedTitles.join(', ')}${tail}`;
 }
 
 /** Diagnostic du croisement TMDB (liste exacte des œuvres d'un thème). */
@@ -300,6 +301,15 @@ export function AiSearchPanel({ profileId, sources }: AiSearchPanelProps) {
         </View>
       ) : null}
 
+      {/* Sous la barre de recherche : titres exacts proposés par Gemini (niveau 1). */}
+      {filters && !busy && suggestedLine(filters, results) ? (
+        <View style={[styles.banner, styles.bannerAi]} accessibilityLiveRegion="polite">
+          <Text style={styles.bannerText} numberOfLines={3}>
+            {suggestedLine(filters, results)}
+          </Text>
+        </View>
+      ) : null}
+
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
         <Text style={styles.label}>Exemples</Text>
         <View style={styles.chips}>
@@ -382,11 +392,6 @@ export function AiSearchPanel({ profileId, sources }: AiSearchPanelProps) {
                   </View>
                 ) : null}
                 {tmdbLine(results) ? <Text style={styles.muted}>{tmdbLine(results)}</Text> : null}
-                {suggestedLine(filters, results) ? (
-                  <View style={[styles.banner, styles.bannerOk]} accessibilityLiveRegion="polite">
-                    <Text style={styles.bannerText}>{suggestedLine(filters, results)}</Text>
-                  </View>
-                ) : null}
 
                 {results.channels.length > 0 ? (
                   <Section title={`📺 Chaînes en direct (${results.channels.length})`}>
@@ -408,14 +413,14 @@ export function AiSearchPanel({ profileId, sources }: AiSearchPanelProps) {
                 {results.movies.length > 0 ? (
                   <Section title={`🎬 Films (${results.movies.length})`}>
                     {results.movies.slice(0, SECTION_LIMIT).map((d) => (
-                      <MediaResult key={d.key} item={d} onPlay={() => void play(d)} />
+                      <MediaResult key={d.key} item={d} reason={results.reasons?.get(d.key)} onPlay={() => void play(d)} />
                     ))}
                   </Section>
                 ) : null}
                 {results.series.length > 0 ? (
                   <Section title={`🎞️ Séries (${results.series.length})`}>
                     {results.series.slice(0, SECTION_LIMIT).map((d) => (
-                      <MediaResult key={d.key} item={d} onPlay={() => void play(d)} />
+                      <MediaResult key={d.key} item={d} reason={results.reasons?.get(d.key)} onPlay={() => void play(d)} />
                     ))}
                   </Section>
                 ) : null}
@@ -439,7 +444,12 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 /** Ligne de résultat film / série : ▶ Lire (lecture immédiate) ou ℹ️ Fiche. */
-function MediaResult({ item, onPlay }: { item: DedupedMedia; onPlay: () => void }) {
+const REASON_LABELS: Record<MatchReason, string> = {
+  'ai-title': '✨ Titre identifié par l’IA',
+  synopsis: '📖 Trouvé dans le synopsis',
+};
+
+function MediaResult({ item, reason, onPlay }: { item: DedupedMedia; reason?: MatchReason; onPlay: () => void }) {
   const rating = formatRating(resolveRating(item.key, item.rating));
   const meta = [item.year, rating, item.categoryName, sourcesLabel(item)].filter(Boolean).join(' · ');
   return (
@@ -465,6 +475,11 @@ function MediaResult({ item, onPlay }: { item: DedupedMedia; onPlay: () => void 
         {meta ? (
           <Text style={styles.muted} numberOfLines={1}>
             {meta}
+          </Text>
+        ) : null}
+        {reason ? (
+          <Text style={[styles.reason, reason === 'ai-title' && styles.reasonAi]} numberOfLines={1}>
+            {REASON_LABELS[reason]}
           </Text>
         ) : null}
         {item.genres.length > 0 ? (
@@ -517,6 +532,10 @@ const styles = StyleSheet.create({
   bannerOk: {
     backgroundColor: 'rgba(16,185,129,0.15)',
     borderColor: colors.success,
+  },
+  bannerAi: {
+    backgroundColor: 'rgba(124,58,237,0.18)',
+    borderColor: '#7C3AED',
   },
   bannerWarn: {
     backgroundColor: 'rgba(245,158,11,0.15)',
@@ -637,6 +656,20 @@ const styles = StyleSheet.create({
   genres: {
     color: colors.textMuted,
     fontSize: 12,
+  },
+  reason: {
+    alignSelf: 'flex-start',
+    color: colors.text,
+    fontSize: 11,
+    fontWeight: '700',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(59,130,246,0.25)',
+  },
+  reasonAi: {
+    backgroundColor: 'rgba(124,58,237,0.35)',
   },
   action: {
     minHeight: 44,

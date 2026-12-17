@@ -96,3 +96,14 @@ export function zapTo(s: LiveShortcut) {
     logo: s.item.logo,
   });
 }
+
+/** Fiche du film, ou de la série de l'épisode, d'une carte « Reprendre la lecture ». */
+export function openContinueDetail(c: ContinueItem) {
+  openMediaDetail(
+    c.playlist,
+    c.kind === 'vod'
+      ? { id: c.id, name: c.title, kind: 'vod', categoryId: c.meta.categoryId, logo: c.logo, extension: c.meta.extension }
+      : { id: c.meta.seriesId ?? c.id, name: c.title, kind: 'series', categoryId: c.meta.categoryId, logo: c.logo },
+    c.meta.categoryName,
+  );
+}

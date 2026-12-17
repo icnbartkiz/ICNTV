@@ -4,11 +4,12 @@
  * l'accueil), le contenu des playlists non partagées n'apparaît jamais.
  */
 import { languageSignals, type ContentLanguage } from './catalog/languageDetector';
-import { itemMatchesLanguage, loadDiscoveryCatalog, type DiscoveryCatalog, type DiscoveryItem } from './discovery';
+import { getCachedDetails, itemMatchesLanguage, loadDiscoveryCatalog, type DiscoveryCatalog, type DiscoveryItem } from './discovery';
 import { resolveRating } from './ratings';
 import { getLiveIndex } from './mediaIndex';
 import { dedupeMedia, type DedupedMedia } from './mediaDedup';
 import type { CatalogItem, Playlist } from '@/types/models';
+import { getNormalizedPlot, getNormalizedTitles, prepareQuery, scoreItemByQuery } from '@/store/catalogStore';
 import { normalizeForMatch } from '@/utils/mediaTitle';
 
 export interface ChannelHit {
@@ -30,6 +31,42 @@ export interface SearchResults {
   /** Une entrée par œuvre (variantes [FR] / [4K] / autres playlists regroupées). */
   movies: DedupedMedia[];
   series: DedupedMedia[];
+  /** 📖 Films / séries trouvés par leur synopsis (mots significatifs de la recherche), hors résultats par titre. */
+  plot?: DedupedMedia[];
+}
+
+/** Score minimal d'un synopsis pour la recherche classique (voir `scoreItemByQuery`). */
+const PLOT_MIN_SCORE = 50;
+/** Mots significatifs cumulés minimum avant de chercher dans les synopsis (évite « le », « un »…). */
+const PLOT_MIN_CHARS = 4;
+
+const positionIndexes = new WeakMap<DiscoveryItem[], Map<DiscoveryItem, number>>();
+
+/** Position de chaque élément du catalogue (une fois par catalogue chargé). */
+function positionsOf(items: DiscoveryItem[]): Map<DiscoveryItem, number> {
+  let index = positionIndexes.get(items);
+  if (!index) {
+    index = new Map(items.map((item, i) => [item, i]));
+    positionIndexes.set(items, index);
+  }
+  return index;
+}
+
+/** Niveau 2 : synopsis (`normalizedPlot`) contenant les mots significatifs de la phrase. */
+function plotSearch(catalog: DiscoveryCatalog, items: DiscoveryItem[], rawQuery: string, exclude: Set<string>, limit: number): DedupedMedia[] {
+  const query = prepareQuery([rawQuery]);
+  if (query.words.join('').length < PLOT_MIN_CHARS) return [];
+  const titles = getNormalizedTitles(catalog.items);
+  const positions = positionsOf(catalog.items);
+  const hits: { item: DiscoveryItem; score: number }[] = [];
+  for (const item of items) {
+    if (exclude.has(item.key)) continue;
+    const plot = getNormalizedPlot(item, item.overview ?? getCachedDetails(item.key)?.overview);
+    if (!plot) continue;
+    const score = scoreItemByQuery({ normalizedTitle: titles[positions.get(item) ?? -1] ?? '', normalizedPlot: plot }, query);
+    if (score >= PLOT_MIN_SCORE && score < 100) hits.push({ item, score });
+  }
+  return dedupeMedia(hits.sort((a, b) => b.score - a.score).slice(0, limit * 3).map((h) => h.item)).slice(0, limit);
 }
 
 export type SearchType = 'all' | 'movie' | 'series' | 'live';
@@ -132,9 +169,11 @@ export function searchAll(
   }
   // Marge large avant regroupement : plusieurs variantes d'une œuvre comptent pour une.
   const deduped = dedupeMedia(rank(media.items, media.keys, query, limit * 6));
+  const byTitle = new Set(deduped.flatMap((m) => [m.key, ...m.alternatives.map((a) => a.key)]));
   return {
     channels: rank(channels.items, channels.keys, query, limit),
     movies: deduped.filter((m) => m.kind === 'vod').slice(0, limit),
     series: deduped.filter((m) => m.kind === 'series').slice(0, limit),
+    plot: plotSearch(sources.catalog, media.items, rawQuery, byTitle, limit),
   };
 }

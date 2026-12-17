@@ -10,7 +10,10 @@
       "supportsTablet": true,
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "ICNTV recherche les Chromecast et Smart TV de votre réseau Wi-Fi pour y diffuser vos vidéos.",
-        "NSBonjourServices": ["_googlecast._tcp", "_CC1AD845._googlecast._tcp"]
+        "NSBonjourServices": [
+          "_googlecast._tcp",
+          "_CC1AD845._googlecast._tcp"
+        ]
       }
     },
     "android": {
@@ -74,7 +77,8 @@
         {
           "version": "21.5.0"
         }
-      ]
+      ],
+      "expo-status-bar"
     ],
     "scheme": "icntv",
     "experiments": {

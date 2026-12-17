@@ -10,16 +10,17 @@
  *   sont interrogés EN MÊME TEMPS (`Promise.any`). La première réponse HTTP 200
  *   exploitable gagne et annule aussitôt l'autre requête (AbortController
  *   partagé). Délai global de la course : 12 s. `generationConfig` simple et
- *   accepté par tous les modèles (JSON, 350 jetons max, température 0.2), sans
+ *   accepté par tous les modèles (JSON, 450 jetons max, température 0.2), sans
  *   `thinkingConfig` (`gemini-3.8-flash` rejette `thinkingLevel: MINIMAL` en HTTP 400).
  *   `gemini-2.5-flash` n'est plus utilisé (HTTP 404 pour les nouveaux projets).
  *   `gemini-flash-latest` n'est plus utilisé (alias souvent saturé → délai dépassé).
- * - Prompt minimal : la phrase, au plus 60 noms de catégories du catalogue (les
- *   plus pertinents) et le schéma JSON attendu. Les critères hors schéma (année
+ * - Prompt minimal : la phrase, les seules catégories du catalogue qui partagent un
+ *   mot avec elle (20 au plus, aucune pour une intrigue) et le schéma JSON attendu. Les critères hors schéma (année
  *   maximale, durée, programme EPG, thèmes) viennent du parseur local.
  * - Intrigue décrite sans titre (« combat entre un dinosaure et un gorille ») :
- *   Gemini renvoie `suggestedTitles` (8 titres exacts FR + EN au plus), placés
- *   en tête des résultats par `applyAiFilters`.
+ *   Gemini renvoie `suggestedTitles` (12 titres exacts, FR + VO anglaise) placés
+ *   en tête des résultats par `applyAiFilters`, et `plotKeywords` (3 à 6 mots de
+ *   l'intrigue) cherchés dans le synopsis local (`normalizedPlot`).
  * - Les deux modèles en échec (ou clé refusée) : parseur local hors-ligne.
  */
 import { NetworkError, toNetworkError } from '../http';
@@ -27,6 +28,7 @@ import { AI_GENRES, AI_SORT_BY, isEmptyFilters, sanitizeAiFilters, type AiFilter
 import { completeThemes } from './aiThemes';
 import { parseNaturalQuery } from './localNlpParser';
 import { aiKeyStore } from '@/storage/secureStore';
+import { significantTerms } from '@/store/catalogStore';
 
 /**
  * Nettoie une clé copiée-collée : espaces et retours à la ligne, puis guillemets
@@ -88,13 +90,13 @@ const generateUrl = (model: string) => `${API_BASE}/${model}:generateContent`;
 export const GEMINI_RACE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const;
 /** Délai GLOBAL de la course (les deux requêtes partagent ce délai). */
 export const GEMINI_RACE_TIMEOUT_MS = 12_000;
-/** Nombre maximal de noms de catégories envoyés à Gemini. */
-const MAX_PROMPT_CATEGORIES = 60;
+/** Nombre maximal de noms de catégories envoyés à Gemini (seulement celles liées à la demande). */
+const MAX_PROMPT_CATEGORIES = 20;
 
 /** Paramètres universels, identiques pour les deux modèles (aucun `thinkingConfig`). */
 const GENERATION_CONFIG = {
   responseMimeType: 'application/json',
-  maxOutputTokens: 350,
+  maxOutputTokens: 450,
   temperature: 0.2,
 } as const;
 
@@ -231,18 +233,21 @@ const normalize = (s: string) =>
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
 
-/** Au plus 60 catégories : celles qui partagent un mot avec la demande d'abord, puis les plus fournies. */
+/**
+ * Catégories envoyées à Gemini : UNIQUEMENT celles qui partagent un mot avec la
+ * demande (20 au plus, les plus fournies d'abord). Une recherche par intrigue
+ * (« un homme revit la même journée ») n'envoie donc aucune liste : prompt minimal.
+ */
 export function pickPromptCategories(query: string, hints: readonly AiCategoryHint[] = categoryHints): string[] {
-  if (hints.length <= MAX_PROMPT_CATEGORIES) return hints.map((h) => h.name);
-  const words = normalize(query)
-    .split(/[^a-z0-9]+/)
-    .filter((w) => w.length >= 3);
+  // Mots significatifs seulement : « film », « série », « les »… ne rattachent aucune catégorie.
+  const words = significantTerms([query]);
   const score = (name: string) => {
     const n = normalize(name);
     return words.reduce((acc, w) => acc + (n.includes(w) ? 1 : 0), 0);
   };
   return hints
     .map((h) => ({ name: h.name, count: h.count, score: score(h.name) }))
+    .filter((h) => h.score > 0)
     .sort((a, b) => b.score - a.score || b.count - a.count || a.name.localeCompare(b.name))
     .slice(0, MAX_PROMPT_CATEGORIES)
     .map((h) => h.name);
@@ -251,16 +256,24 @@ export function pickPromptCategories(query: string, hints: readonly AiCategoryHi
 const LANGUAGES = ['ar', 'fr', 'en', 'es', 'tr', 'ko', 'ja', 'hi'] as const;
 
 /** Schéma JSON attendu, envoyé dans le prompt (aucun `responseSchema` dans `generationConfig`). */
-const SCHEMA_HINT = `{"contentType":"all|movie|series|live","genres":[${AI_GENRES.join('|')}],"excludedGenres":[…],"keywords":[mots-clés FR+EN du sujet ou du titre],"suggestedTitles":[titres exacts FR et EN, 8 max],"actor":string|null,"language":"${LANGUAGES.join('|')}"|null,"minYear":int|null,"minRating":0-10|null,"sortBy":"${AI_SORT_BY.join('|')}"}`;
+const SCHEMA_HINT = `{"contentType":"all|movie|series|live","genres":[${AI_GENRES.join('|')}],"excludedGenres":[…],"keywords":[…],"suggestedTitles":[…12 max],"plotKeywords":[…3-6],"actor":string|null,"language":"${LANGUAGES.join('|')}"|null,"minYear":int|null,"minRating":0-10|null,"sortBy":"${AI_SORT_BY.join('|')}"}`;
 
-const SYSTEM_PROMPT =
-  'Convertis la demande en filtres JSON pour un catalogue IPTV (films, séries, chaînes en direct). ' +
-  "N'invente aucun critère : null ou [] si absent. Négations (sans, pas de) → excludedGenres. " +
-  "Si la demande décrit une intrigue, une scène, des personnages ou des créatures SANS nommer l'œuvre " +
-  '(ex. « combat entre un dinosaure et un gorille »), remplis suggestedTitles avec jusqu\'à 8 titres exacts ' +
-  'des œuvres correspondantes, en français ET en anglais (ex. ["Godzilla vs. Kong","Godzilla vs Kong","King Kong","Rampage"]), ' +
-  'et laisse keywords vide ([]). Sinon suggestedTitles = []. ' +
-  'Réponds uniquement par un objet JSON conforme au schéma, sans texte autour.';
+/**
+ * Prompt compact, orienté scènes / intrigues / synopsis (comme Gemini web) :
+ * l'IA nomme les œuvres décrites (`suggestedTitles`, FR + VO anglaise) et
+ * fournit les mots de l'intrigue (`plotKeywords`) pour le synopsis local.
+ */
+const SYSTEM_PROMPT = [
+  'Tu convertis une demande en JSON de recherche pour un catalogue IPTV (films, séries, direct). JSON seul, conforme au schéma.',
+  "Si la demande décrit une intrigue, une scène, un thème ou un personnage sans nommer l'œuvre : identifie les œuvres comme un expert du cinéma.",
+  "suggestedTitles : jusqu'à 12 titres exacts, pour CHAQUE œuvre son titre français ET son titre original anglais. Dans ce cas keywords=[] et genres=[].",
+  'plotKeywords : 3 à 6 mots essentiels de l\'intrigue, en français et en anglais.',
+  "Sinon (genre, acteur, année, chaîne) : suggestedTitles=[], keywords = mots-clés FR+EN. N'invente aucun critère (null ou []). Négations → excludedGenres.",
+  'Exemples :',
+  '« film les 10 choses à faire avant de mourir » → {"suggestedTitles":["Sans plus attendre","The Bucket List","Ma vie sans moi","My Life Without Me","Avant toi","Me Before You","Nos étoiles contraires","The Fault in Our Stars"],"plotKeywords":["liste","mourir","maladie","bucket list","dying"]}',
+  '« un homme se réveille et doit revivre la même journée en boucle » → {"suggestedTitles":["Un jour sans fin","Groundhog Day","Edge of Tomorrow","Palm Springs"],"plotKeywords":["boucle temporelle","même journée","time loop","revivre"]}',
+  '« deux prisonniers qui s\'évadent grâce à un poster » → {"suggestedTitles":["Les Évadés","The Shawshank Redemption"],"plotKeywords":["prison","évasion","poster","escape"]}',
+].join('\n');
 
 function buildPrompt(query: string): string {
   const categories = pickPromptCategories(query);
@@ -271,6 +284,15 @@ function buildPrompt(query: string): string {
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+/**
+ * Analyse hors-ligne : parseur local, plus les mots significatifs de la phrase
+ * comme `plotKeywords` (niveau 2 : recherche dans le synopsis local).
+ */
+function localFilters(text: string): AiFilters {
+  const filters = parseNaturalQuery(text);
+  return { ...filters, plotKeywords: significantTerms([text]).slice(0, 6) };
 }
 
 function parseJson(text: string): unknown {
@@ -296,6 +318,7 @@ function toFilters(raw: unknown, query: string): AiFilters {
     excludeGenres: o.excludedGenres,
     searchTerms: o.keywords,
     suggestedTitles: o.suggestedTitles,
+    plotKeywords: o.plotKeywords,
     actorName: o.actor,
     language: o.language,
     yearMin: o.minYear,
@@ -327,7 +350,7 @@ export interface AiInterpretation {
 export async function interpretQuery(query: string, signal?: AbortSignal): Promise<AiInterpretation> {
   const text = query.trim();
   const { key } = await resolveKey();
-  if (!key) return { filters: parseNaturalQuery(text), source: 'local', warning: 'aucune clé IA configurée' };
+  if (!key) return { filters: localFilters(text), source: 'local', warning: 'aucune clé IA configurée' };
   try {
     const { model, value: filters } = await raceGemini(
       key,
@@ -337,13 +360,13 @@ export async function interpretQuery(query: string, signal?: AbortSignal): Promi
     );
     if (isEmptyFilters(filters)) {
       // Rien d'exploitable : le parseur local tente sa chance.
-      const local = parseNaturalQuery(text);
+      const local = localFilters(text);
       if (!isEmptyFilters(local)) return { filters: local, source: 'local', warning: "L'IA n'a extrait aucun critère." };
     }
     return { filters, source: 'gemini', model };
   } catch (error) {
     if (signal?.aborted) throw error;
-    return { filters: parseNaturalQuery(text), source: 'local', warning: error instanceof Error ? error.message : String(error) };
+    return { filters: localFilters(text), source: 'local', warning: error instanceof Error ? error.message : String(error) };
   }
 }
 

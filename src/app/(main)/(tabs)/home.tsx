@@ -19,6 +19,7 @@ import { HeroBanner } from '@/components/home/HeroBanner';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
 import { openQuickListMenu } from '@/components/media/QuickListMenu';
 import { toggleFavoriteWithToast } from '@/components/media/UserListButtons';
+import { showToast } from '@/components/ui/Toast';
 import { SurpriseModal } from '@/components/home/SurpriseModal';
 import { useActiveProfile, useProfileActions } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
@@ -28,17 +29,23 @@ import { useVpnStatus } from '@/hooks/useVpnStatus';
 import { setSearchMode } from '@/services/ai/aiSearchStore';
 import { getDetails, type DiscoveryItem, type Suggestion } from '@/services/discovery';
 import { formatRating, resolveRating } from '@/services/ratings';
-import { useFavoriteKeys, useWatchLaterKeys } from '@/store/userListsStore';
+import { removeFromFavorites, useFavoriteKeys, useWatchLaterKeys } from '@/store/userListsStore';
 import { listPlaylists } from '@/storage/playlistRepository';
 import { colors } from '@/theme';
 import type { Playlist } from '@/types/models';
-import { openDetail, playNow, resume, zapTo } from '@/utils/discoveryNavigation';
+import { openContinueDetail, openDetail, playNow, resume, zapTo } from '@/utils/discoveryNavigation';
 import { formatDuration } from '@/utils/mediaTitle';
 
 /** Reprise du carrousel du hero après 15 s sans interaction. */
 const IDLE_RESUME_MS = 15_000;
 
-type Section = { key: string; title: string; variant: 'poster' | 'landscape'; cards: RowCard[] };
+type Section = { key: string; title: string; variant: 'poster' | 'landscape'; cards: RowCard[]; emptyLabel?: string };
+
+/** Lignes dont les cartes se retirent : vidées, elles restent affichées (titre focusable) pendant la visite. */
+const EMPTY_LABELS: Record<string, string> = {
+  continue: 'Plus rien à reprendre.',
+  live: 'Aucune chaîne favorite ni récente.',
+};
 
 /**
  * Accueil « À la une » (écran par défaut après le choix du profil) : barre
@@ -54,7 +61,10 @@ export default function HomeScreen() {
   const vpn = useVpnStatus();
   const feed = useHomeFeed(profile.id);
   /** Rail latéral TV ouvert : carrousel en pause, aucun vol de focus. */
-  const { catalog, library, rows } = feed;
+  const { catalog, library, rows, removeContinue, removeRecent, hide } = feed;
+  /** Lignes vidées par un retrait pendant cette visite (gardées pour y laisser le focus). */
+  const [emptiedRows, setEmptiedRows] = useState<ReadonlySet<string>>(() => new Set());
+  const onRowEmptied = useCallback((key: string) => setEmptiedRows((prev) => new Set(prev).add(key)), []);
 
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [surpriseOpen, setSurpriseOpen] = useState(false);
@@ -214,6 +224,15 @@ export default function HomeScreen() {
           progress: c.ratio,
           meta: `${Math.round(c.ratio * 100)} % vu`,
           onPress: () => resume(c),
+          removeLabel: '⏯ Retirer de Reprendre la lecture',
+          onRemove: () => {
+            removeContinue(c.key);
+            showToast(`« ${c.title} » retiré de Reprendre la lecture`);
+          },
+          menuActions: [
+            { label: '▶ Reprendre', onPress: () => resume(c) },
+            { label: 'ℹ️ Ouvrir la fiche', onPress: () => openContinueDetail(c) },
+          ],
         })),
       },
       // Juste sous « Reprendre la lecture » (masquée tant qu'elle est vide).
@@ -230,6 +249,19 @@ export default function HomeScreen() {
           imageFit: 'contain' as const,
           meta: 'OK : plein écran avec zapping',
           onPress: () => zapTo(s),
+          removeLabel: s.favorite ? '❤️ Retirer des favoris' : '🕘 Retirer des chaînes récentes',
+          onRemove: () => {
+            if (s.favorite) {
+              // Masquée aussi : elle ne réapparaît pas en « Récent » à la même place.
+              hide(s.key);
+              removeFromFavorites(s.key);
+              showToast(`💔 « ${s.item.name} » retirée des favoris`);
+            } else {
+              removeRecent(s.key);
+              showToast(`« ${s.item.name} » retirée des chaînes récentes`);
+            }
+          },
+          menuActions: [{ label: '▶ Regarder la chaîne', onPress: () => zapTo(s) }],
         })),
       },
       { key: 'mylist', title: '❤️ Mes favoris', variant: 'poster', cards: rows.myList.map(mediaCard) },
@@ -256,8 +288,10 @@ export default function HomeScreen() {
         cards: feed.similar.map(mediaCard),
       });
     }
-    return list.filter((s) => s.cards.length > 0);
-  }, [rows, feed.seed, feed.similar, mediaCard]);
+    return list
+      .filter((s) => s.cards.length > 0 || emptiedRows.has(s.key))
+      .map((s) => (EMPTY_LABELS[s.key] ? { ...s, emptyLabel: EMPTY_LABELS[s.key] } : s));
+  }, [rows, feed.seed, feed.similar, mediaCard, removeContinue, removeRecent, hide, emptiedRows]);
 
   // --- Rendu ---------------------------------------------------------------------------
 
@@ -370,6 +404,8 @@ export default function HomeScreen() {
               variant={s.variant}
               isTV={isTV}
               onRowFocus={scrollToRow}
+              emptyLabel={s.emptyLabel}
+              onEmptied={onRowEmptied}
             />,
           ),
         )}

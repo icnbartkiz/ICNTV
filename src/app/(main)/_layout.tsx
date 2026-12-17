@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useActiveProfileId, useHasActiveProfile } from '@/context/ProfileContext';
 import { CastMiniBar } from '@/components/cast/CastDeviceModal';
 import { QuickListMenuHost } from '@/components/media/QuickListMenu';
+import { ActionMenuHost } from '@/components/ui/ActionMenu';
 import { showToast, ToastHost } from '@/components/ui/Toast';
 import { useCastReceiver } from '@/hooks/useCastReceiver';
 import { onWatchLaterAutoClean, useUserListsBootstrap } from '@/store/userListsStore';
@@ -55,6 +56,7 @@ export default function MainLayout() {
       {/* Mobile : mini-contrôleur de diffusion (Chromecast, DLNA, TV ICNTV), au-dessus de la barre d'onglets. */}
       {pathname !== '/player' ? <CastMiniBar bottomOffset={insets.bottom + 74} /> : null}
       <QuickListMenuHost />
+      <ActionMenuHost />
       {pathname !== '/player' ? <ToastHost bottomOffset={insets.bottom + 84} /> : null}
     </View>
   );

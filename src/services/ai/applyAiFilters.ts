@@ -12,7 +12,15 @@
  * manque un seul critère n'est JAMAIS renvoyé, même si la liste est courte :
  * aucun remplissage avec le reste du catalogue.
  */
-import { AI_GENRE_PATTERNS, AI_GENRE_TMDB_IDS, genresFromTmdbIds, LIVE_GENRES, type AiFilters, type AiGenre } from './aiFilters';
+import {
+  AI_GENRE_PATTERNS,
+  AI_GENRE_TMDB_IDS,
+  genresFromTmdbIds,
+  isEmptyFilters,
+  LIVE_GENRES,
+  type AiFilters,
+  type AiGenre,
+} from './aiFilters';
 import { normalizeTerm, themeGenre, themeTerms } from './aiThemes';
 import { languageSignals } from '../catalog/languageDetector';
 import {
@@ -36,7 +44,7 @@ import {
 import { resolveRating } from '../ratings';
 import type { ChannelHit } from '../search';
 import { dedupeMedia, type DedupedMedia } from '../mediaDedup';
-import { getNormalizedTitles, normalizeCatalogTitle } from '@/store/catalogStore';
+import { getNormalizedPlot, getNormalizedTitles, normalizeCatalogTitle, prepareQuery, scoreItemByQuery } from '@/store/catalogStore';
 
 export interface AiResults {
   /** Une entrée par œuvre (variantes [FR] / [4K] / autres playlists regroupées). */
@@ -51,7 +59,12 @@ export interface AiResults {
   tmdb?: TmdbStatus;
   /** Œuvres (dédoublonnées) du catalogue correspondant aux `suggestedTitles` de l'IA, placées en tête. */
   suggestedFound?: number;
+  /** Raison du match de chaque œuvre (clé de l'entrée dédoublonnée) : badge sur la carte. */
+  reasons?: Map<string, MatchReason>;
 }
+
+/** `ai-title` : ✨ titre identifié par l'IA (niveau 1) ; `synopsis` : 📖 trouvé dans le synopsis (niveau 2). */
+export type MatchReason = 'ai-title' | 'synopsis';
 
 /**
  * - `keywords` : liste exacte d'œuvres TMDB pour les mots-clés thématiques ;
@@ -236,17 +249,26 @@ function themeRequirements(f: AiFilters): ThemeRequirement[] {
 const PREFIX_MIN_LENGTH = 6;
 
 /**
- * Rang (0 = premier titre suggéré) du titre normalisé dans les suggestions de
- * l'IA, `-1` s'il n'y figure pas. Égalité stricte, ou préfixe pour les titres longs.
+ * Rang du titre normalisé (tags IPTV `[FR]`, `4K`, `(2007)`, accents et
+ * ponctuation déjà retirés) dans les suggestions de l'IA, `-1` s'il n'y figure
+ * pas. Les correspondances exactes passent avant les inclusions partielles
+ * (« rampage » ⊂ « rampagehorsdecontrole ») : rang = 2 × position (+1 si partielle).
  */
 function suggestionRank(normalizedTitle: string, suggestions: readonly string[]): number {
   if (!normalizedTitle) return -1;
+  let partial = -1;
   for (let i = 0; i < suggestions.length; i++) {
     const s = suggestions[i];
-    if (normalizedTitle === s || (s.length >= PREFIX_MIN_LENGTH && normalizedTitle.startsWith(s))) return i;
+    if (normalizedTitle === s) return i * 2;
+    if (partial < 0 && s.length >= PREFIX_MIN_LENGTH && normalizedTitle.includes(s)) partial = i * 2 + 1;
+    else if (partial < 0 && normalizedTitle.length >= PREFIX_MIN_LENGTH && s.startsWith(normalizedTitle)) partial = i * 2 + 1;
   }
-  return -1;
+  return partial;
 }
+
+/** Score minimal d'un synopsis (niveau 2) : un mot sur un, ou au moins un tiers des mots-clés. */
+const plotThreshold = (terms: number) => (terms >= 2 ? 50 : 40);
+const PLOT_LIMIT = 40;
 
 /** Suggestions de l'IA normalisées comme les titres du catalogue (dédoublonnées, ordre conservé). */
 export const normalizeSuggestions = (titles: readonly string[]) =>
@@ -261,8 +283,9 @@ function filterMedia(
   tmdb: Map<string, TmdbEvidence>,
   /** TMDB a fourni la liste exacte des œuvres du thème : les indices faibles ne suffisent plus. */
   tmdbAuthoritative: boolean,
-): { items: DiscoveryItem[]; suggestedKeys: Set<string> } {
-  if (f.contentType === 'live') return { items: [], suggestedKeys: new Set() };
+): { items: DiscoveryItem[]; reasons: Map<string, MatchReason> } {
+  const reasons = new Map<string, MatchReason>();
+  if (f.contentType === 'live') return { items: [], reasons };
   // Titres identifiés par l'IA : comparés au `normalizedTitle` pré-calculé du catalogue.
   const suggestions = normalizeSuggestions(f.suggestedTitles);
   const normalizedTitles = suggestions.length ? getNormalizedTitles(catalog.items) : null;
@@ -279,13 +302,11 @@ function filterMedia(
     // 1. Filtres durs (type, acteur, période, note, durée, titre).
     if (f.contentType === 'movie' && item.kind !== 'vod') continue;
     if (f.contentType === 'series' && item.kind !== 'series') continue;
-    // 1 bis. Titre identifié par l'IA : retenu en priorité, sans les autres critères.
+    // Niveau 1 : titre identifié par l'IA. Mots-clés et genres sont alors complètement ignorés.
     if (normalizedTitles) {
       const rank = suggestionRank(normalizedTitles[index], suggestions);
-      if (rank >= 0) {
-        pinned.push({ item, rank, rating: resolveRating(item.key, item.rating) ?? 0 });
-        continue;
-      }
+      if (rank >= 0) pinned.push({ item, rank, rating: resolveRating(item.key, item.rating) ?? 0 });
+      continue;
     }
     if (actorKeys && !actorKeys.has(item.key)) continue;
     if (f.yearMin && (!item.year || item.year < f.yearMin)) continue;
@@ -345,8 +366,9 @@ function filterMedia(
 
     scored.push({ item, score, rating });
   }
-  // Avec des titres identifiés, le reste du catalogue n'est gardé que s'il correspond réellement à un critère.
-  const rest = suggestions.length ? scored.filter((s) => s.score > 0) : scored;
+  // Sans titre identifié : critères habituels, seulement s'il y en a (sinon tout le catalogue passerait).
+  const hasCriteria = !isEmptyFilters({ ...f, plotKeywords: [], suggestedTitles: [] });
+  const rest = hasCriteria ? scored : [];
   const head = pinned.sort((a, b) => a.rank - b.rank || b.rating - a.rating || (b.item.year ?? 0) - (a.item.year ?? 0)).map((p) => p.item);
   const tail = rest
     .sort((a, b) => {
@@ -356,7 +378,34 @@ function filterMedia(
       return b.score - a.score || b.rating - a.rating || byYear;
     })
     .map((s) => s.item);
-  return { items: [...head, ...tail], suggestedKeys: new Set(head.map((i) => i.key)) };
+  head.forEach((i) => reasons.set(i.key, 'ai-title'));
+
+  // Niveau 2 : synopsis local (`normalizedPlot`) contre les mots-clés d'intrigue, en complément.
+  const plot = plotMatches(catalog, f, new Set([...head, ...tail].map((i) => i.key)));
+  plot.forEach((i) => reasons.set(i.key, 'synopsis'));
+  return { items: [...head, ...tail, ...plot], reasons };
+}
+
+/** Films / séries dont le synopsis contient les `plotKeywords` (meilleur score d'abord). */
+function plotMatches(catalog: DiscoveryCatalog, f: AiFilters, exclude: Set<string>): DiscoveryItem[] {
+  if (f.plotKeywords.length === 0) return [];
+  const terms = prepareQuery(f.plotKeywords);
+  const titles = getNormalizedTitles(catalog.items);
+  const threshold = plotThreshold(terms.words.length);
+  const hits: { item: DiscoveryItem; score: number; rating: number }[] = [];
+  for (let index = 0; index < catalog.items.length; index++) {
+    const item = catalog.items[index];
+    if (exclude.has(item.key)) continue;
+    if (f.contentType === 'movie' && item.kind !== 'vod') continue;
+    if (f.contentType === 'series' && item.kind !== 'series') continue;
+    const plotText = item.overview ?? getCachedDetails(item.key)?.overview;
+    const score = scoreItemByQuery({ normalizedTitle: titles[index], normalizedPlot: getNormalizedPlot(item, plotText) }, terms);
+    if (score >= threshold) hits.push({ item, score, rating: resolveRating(item.key, item.rating) ?? 0 });
+  }
+  return hits
+    .sort((a, b) => b.score - a.score || b.rating - a.rating)
+    .slice(0, PLOT_LIMIT * 3)
+    .map((h) => h.item);
 }
 
 // --- Chaînes en direct ---------------------------------------------------------------------
@@ -427,7 +476,10 @@ export async function applyAiFilters(
 ): Promise<AiResults> {
   const [actorKeys, cross] = await Promise.all([
     f.actorName && f.contentType !== 'live' ? resolveActorKeys(catalog, f.actorName) : Promise.resolve(null),
-    crossWithTmdb(catalog, f).catch((): TmdbCross => ({ evidence: new Map(), status: 'unavailable' })),
+    // Titres identifiés par l'IA : genres / mots-clés ignorés, aucun croisement TMDB nécessaire.
+    f.suggestedTitles.length
+      ? Promise.resolve<TmdbCross>({ evidence: new Map(), status: 'skipped' })
+      : crossWithTmdb(catalog, f).catch((): TmdbCross => ({ evidence: new Map(), status: 'unavailable' })),
   ]);
   const tmdb = cross.evidence;
   const filtered = filterMedia(catalog, f, actorKeys, tmdb, cross.status === 'keywords');
@@ -441,6 +493,12 @@ export async function applyAiFilters(
     actorNotFound: !!actorKeys && actorKeys.size === 0,
     tmdbConfirmed: [...movies, ...series].filter((m) => [m, ...m.alternatives].some((v) => tmdb.has(v.key))).length,
     tmdb: cross.status,
-    suggestedFound: media.filter((m) => [m, ...m.alternatives].some((v) => filtered.suggestedKeys.has(v.key))).length,
+    suggestedFound: media.filter((m) => [m, ...m.alternatives].some((v) => filtered.reasons.get(v.key) === 'ai-title')).length,
+    reasons: new Map(
+      media.flatMap((m) => {
+        const reason = [m, ...m.alternatives].map((v) => filtered.reasons.get(v.key)).find((r) => r !== undefined);
+        return reason ? [[m.key, reason] as const] : [];
+      }),
+    ),
   };
 }

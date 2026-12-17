@@ -290,6 +290,12 @@ function buildSections(results: ReturnType<typeof searchAll> | null): Section[] 
         },
         { key: 'movies', title: `🎬 Films (${results.movies.length})`, variant: 'poster', cards: results.movies.map(mediaCard) },
         { key: 'series', title: `🎞️ Séries (${results.series.length})`, variant: 'poster', cards: results.series.map(mediaCard) },
+        {
+          key: 'plot',
+          title: `📖 Trouvé dans le synopsis (${results.plot?.length ?? 0})`,
+          variant: 'poster',
+          cards: (results.plot ?? []).map(mediaCard),
+        },
       ] satisfies Section[]).filter((s) => s.cards.length > 0)
     : [];
 }

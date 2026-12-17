@@ -105,6 +105,14 @@ export async function addToHistory(
   );
 }
 
+/** Retire un élément de l'historique (clé `${playlistId}:${kind}:${itemId}`). */
+export async function removeFromUserHistory(profileId: string, key: string): Promise<void> {
+  await updateJson<LibraryItem[]>(storageKeys.history(profileId), [], (list) => {
+    const next = list.filter((h) => `${h.playlistId}:${h.kind}:${h.itemId}` !== key);
+    return next.length === list.length ? list : next;
+  });
+}
+
 export function clearHistory(profileId: string): Promise<void> {
   return writeJson(storageKeys.history(profileId), []);
 }

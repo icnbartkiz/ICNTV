@@ -152,3 +152,101 @@ export function getNormalizedTitles(items: readonly Titled[]): string[] {
   }
   return index;
 }
+
+// --- Synopsis normalisé (`normalizedPlot`) et scoring -------------------------------------
+
+/** Texte comparable d'un synopsis : minuscules, sans accents ni ponctuation, bordé d'espaces (« ␣un␣homme␣se␣reveille␣ »). */
+export function normalizePlotText(text: string | undefined | null): string {
+  if (!text) return '';
+  const body = text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  return body ? ` ${body} ` : '';
+}
+
+/** Dernier synopsis vu par élément : recalculé seulement si le texte change (enrichissement TMDB). */
+const normalizedPlots = new WeakMap<object, { source: string; value: string }>();
+
+/**
+ * `normalizedPlot` d'un film / d'une série, à partir de `plot`, `overview` ou
+ * `description` (playlist, sinon fiche TMDB en cache). Calculé UNE seule fois
+ * par texte : un second appel avec le même synopsis est en O(1).
+ */
+export function getNormalizedPlot(item: object, plot: string | undefined | null): string {
+  const source = plot ?? '';
+  const cached = normalizedPlots.get(item);
+  if (cached && cached.source === source) return cached.value;
+  const value = normalizePlotText(source);
+  normalizedPlots.set(item, { source, value });
+  return value;
+}
+
+/** Mots vides français (et anglais courants) ignorés dans le scoring du synopsis. */
+export const PLOT_STOPWORDS: ReadonlySet<string> = new Set([
+  'le', 'la', 'les', 'un', 'une', 'des', 'du', 'de', 'd', 'l', 'au', 'aux', 'et', 'ou', 'en', 'dans', 'sur', 'par',
+  'qui', 'que', 'quoi', 'dont', 'avec', 'sans', 'pour', 'son', 'sa', 'ses', 'leur', 'leurs', 'ce', 'cet', 'cette', 'ces',
+  'se', 'il', 'elle', 'ils', 'elles', 'est', 'sont', 'a', 'film', 'films', 'serie', 'series', 'scene', 'scenes',
+  'the', 'an', 'of', 'and', 'in', 'on', 'with', 'who', 'movie', 'show',
+]);
+
+/** Mots significatifs d'une phrase ou de mots-clés (normalisés, sans mots vides, 3 lettres au moins). */
+export function significantTerms(terms: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const t of terms) {
+    for (const w of normalizePlotText(t).trim().split(' ')) {
+      if (w.length >= 3 && !PLOT_STOPWORDS.has(w)) out.add(w);
+    }
+  }
+  return [...out];
+}
+
+/** Mot entier (pluriel simple accepté) ; préfixe pour les mots longs (« evade » → « evades », « evasion » non). */
+const plotHas = (plot: string, word: string) =>
+  plot.includes(` ${word} `) || plot.includes(` ${word}s `) || plot.includes(` ${word}x `) || (word.length >= 6 && plot.includes(` ${word}`));
+
+/** Requête préparée une fois pour tout un catalogue (boucle de scoring sans re-normalisation). */
+export interface PreparedQuery {
+  /** Mots significatifs (synopsis). */
+  words: string[];
+  /** Termes compacts (comparaison au titre). */
+  compact: string[];
+}
+
+export function prepareQuery(terms: readonly string[]): PreparedQuery {
+  return { words: significantTerms(terms), compact: terms.map((t) => normalizeForMatch(t)).filter((t) => t.length >= 3) };
+}
+
+export interface ScorableItem {
+  /** `normalizeCatalogTitle` (forme compacte, sans espaces). */
+  normalizedTitle: string;
+  /** `getNormalizedPlot` (bordé d'espaces). */
+  normalizedPlot: string;
+}
+
+/**
+ * Score rapide d'un titre pour une requête (mots ou mots-clés d'intrigue) :
+ * - 100 : titre identique (ou contenant la requête entière) ;
+ * - 40 à 70 : mots significatifs retrouvés dans le synopsis (proportion trouvée) ;
+ * - bonus (+10 à +20) : plusieurs mots présents, et côte à côte dans le synopsis ;
+ * - 0 : aucune correspondance.
+ */
+export function scoreItemByQuery(item: ScorableItem, terms: readonly string[] | PreparedQuery): number {
+  const { words, compact } = Array.isArray(terms) ? prepareQuery(terms as readonly string[]) : (terms as PreparedQuery);
+  if (item.normalizedTitle && compact.some((t) => t === item.normalizedTitle || (t.length >= 5 && item.normalizedTitle.includes(t)))) {
+    return 100;
+  }
+  if (!item.normalizedPlot || words.length === 0) return 0;
+  const found = words.filter((w) => plotHas(item.normalizedPlot, w));
+  if (found.length === 0) return 0;
+  let score = 40 + Math.round((30 * found.length) / words.length);
+  if (found.length >= 2) {
+    score += 10;
+    // Mots de la requête côte à côte dans le synopsis (« meme journee », « poster evasion »…).
+    const together = words.some((w, i) => i + 1 < words.length && item.normalizedPlot.includes(` ${w} ${words[i + 1]}`));
+    if (together) score += 10;
+  }
+  return score;
+}

@@ -103,6 +103,37 @@ export async function saveProgress(
   if (entry) listeners.forEach((l) => l(profileId, key, entry));
 }
 
+/** Proportion à partir de laquelle une entrée figure dans « Reprendre la lecture ». */
+const CONTINUE_MIN_RATIO = 0.02;
+
+/**
+ * « Retirer de Reprendre la lecture » : chaque entrée EN COURS est remise à zéro
+ * (position 0, date de mise à jour = maintenant) au lieu d'être effacée. Cette
+ * pierre tombale part dans `watch_history` (synchronisation) et, plus récente
+ * que les lignes des autres appareils, empêche l'élément de réapparaître à la
+ * synchronisation suivante, ici comme ailleurs. Les épisodes déjà vus gardent
+ * leur badge « Vu ». Renvoie les clés modifiées.
+ */
+export async function dismissProgress(profileId: string, keys: readonly string[]): Promise<string[]> {
+  const now = Date.now();
+  const changed: string[] = [];
+  const saved = await updateJson<ProgressMap>(storageKeys.progress(profileId), {}, (map) => {
+    const next = { ...map };
+    for (const key of keys) {
+      const entry = next[key];
+      if (!entry || entry.finished || entry.duration <= 0 || entry.position / entry.duration < CONTINUE_MIN_RATIO) continue;
+      next[key] = { ...entry, position: 0, updatedAt: now };
+      changed.push(key);
+    }
+    return changed.length ? next : map;
+  });
+  for (const key of changed) {
+    const entry = saved[key];
+    if (entry) listeners.forEach((l) => l(profileId, key, entry));
+  }
+  return changed;
+}
+
 /**
  * Fusion d'entrées venues d'un autre appareil : l'entrée la plus récente
  * (`updatedAt`) gagne. Sans notification (pas de renvoi vers le cloud).

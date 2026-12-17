@@ -21,6 +21,7 @@ import {
 import { onSyncApplied } from '@/services/sync/syncEngine';
 import { listHistory } from '@/storage/libraryRepository';
 import { useFavorites, useWatchLater } from '@/store/userListsStore';
+import { removeFromRecentHistory, removeFromWatchHistory } from '@/store/watchHistoryStore';
 import { getProgressMap, type ProgressMap } from '@/storage/progressRepository';
 import type { LibraryItem } from '@/types/models';
 
@@ -50,6 +51,28 @@ export function useHomeFeed(profileId: string) {
     const [history, progress] = await Promise.all([listHistory(profileId), getProgressMap(profileId)]);
     setStored({ history, progress });
   }, [profileId]);
+
+  /** Cartes retirées (« Reprendre la lecture », « Chaînes favorites ») : masquées aussitôt, avant l'écriture disque. */
+  const [hiddenKeys, setHiddenKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const hide = useCallback((key: string) => setHiddenKeys((prev) => new Set(prev).add(key)), []);
+
+  /** ⏯ Retire de « Reprendre la lecture » (local + `watch_history`, sans retour à la synchro suivante). */
+  const removeContinue = useCallback(
+    (key: string) => {
+      hide(key);
+      void removeFromWatchHistory(profileId, key).then(reloadLibrary, reloadLibrary);
+    },
+    [profileId, hide, reloadLibrary],
+  );
+
+  /** 🕘 Retire une chaîne récente de l'historique. */
+  const removeRecent = useCallback(
+    (key: string) => {
+      hide(key);
+      void removeFromRecentHistory(profileId, key).then(reloadLibrary, reloadLibrary);
+    },
+    [profileId, hide, reloadLibrary],
+  );
 
   // « Reprendre la lecture » et Ma Liste mis à jour dès qu'un autre appareil a synchronisé.
   useEffect(
@@ -123,8 +146,8 @@ export function useHomeFeed(profileId: string) {
   const rows = useMemo(() => {
     if (!catalog) return null;
     return {
-      continueItems: continueWatching(catalog, library.progress),
-      live: liveShortcuts(catalog, library.favorites, library.history),
+      continueItems: continueWatching(catalog, library.progress).filter((c) => !hiddenKeys.has(c.key)),
+      live: liveShortcuts(catalog, library.favorites, library.history).filter((s) => !hiddenKeys.has(s.key)),
       myList: myList(catalog, library.favorites),
       // 🔖 « À regarder plus tard » : mêmes règles que Ma Liste (titres présents et autorisés).
       watchLater: myList(catalog, library.watchLater),
@@ -137,7 +160,7 @@ export function useHomeFeed(profileId: string) {
       latestMovies: latestAdded(catalog, undefined, 'vod'),
       latestSeries: latestAdded(catalog, undefined, 'series'),
     };
-  }, [catalog, library, trending]);
+  }, [catalog, library, trending, hiddenKeys]);
 
   return {
     catalog,
@@ -150,5 +173,9 @@ export function useHomeFeed(profileId: string) {
     similar: seed && similar?.seedKey === seed.key ? similar.items : [],
     library,
     reloadLibrary,
+    removeContinue,
+    removeRecent,
+    /** Masque une carte de la ligne (favori retiré : elle ne redevient pas « Récent » sous le focus). */
+    hide,
   };
 }
