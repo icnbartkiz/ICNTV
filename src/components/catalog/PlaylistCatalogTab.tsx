@@ -6,6 +6,7 @@ import { Button } from '@/components/Button';
 import { Focusable } from '@/components/Focusable';
 import { Screen, TAB_EDGES } from '@/components/Screen';
 import { LoadingView } from '@/components/StateViews';
+import { HomeSkeletonLoader } from '@/components/ui/HomeSkeletonLoader';
 import { TextField } from '@/components/TextField';
 import { LiveQuickSearch } from '@/components/live/LiveQuickSearch';
 import { LiveCategoryList } from '@/components/live/LiveCategoryList';
@@ -68,7 +69,13 @@ export function PlaylistCatalogTab({ kind }: { kind: ContentKind }) {
   if (playlists === null) {
     return (
       <Screen edges={TAB_EDGES}>
-        <LoadingView label="Chargement des playlists…" />
+        {kind === 'live' ? (
+          // Live : liste de chaînes (pas de cartes affiche), indicateur simple.
+          <LoadingView label="Chargement des playlists…" />
+        ) : (
+          // Films / Séries : rangées d'affiches fantômes, même rendu que l'accueil.
+          <HomeSkeletonLoader isTV={isTV} variant="catalog" label="Chargement de vos catalogues…" />
+        )}
       </Screen>
     );
   }

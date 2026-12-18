@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
@@ -19,6 +18,7 @@ import { HeroBanner } from '@/components/home/HeroBanner';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
 import { openQuickListMenu } from '@/components/media/QuickListMenu';
 import { toggleFavoriteWithToast } from '@/components/media/UserListButtons';
+import { HomeSkeletonLoader } from '@/components/ui/HomeSkeletonLoader';
 import { showToast } from '@/components/ui/Toast';
 import { SurpriseModal } from '@/components/home/SurpriseModal';
 import { useActiveProfile, useProfileActions } from '@/context/ProfileContext';
@@ -66,7 +66,8 @@ export default function HomeScreen() {
   const [emptiedRows, setEmptiedRows] = useState<ReadonlySet<string>>(() => new Set());
   const onRowEmptied = useCallback((key: string) => setEmptiedRows((prev) => new Set(prev).add(key)), []);
 
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  /** `null` : pas encore relues (ni écran d'accueil vide, ni « Ajoutez une playlist » prématuré). */
+  const [playlists, setPlaylists] = useState<Playlist[] | null>(null);
   const [surpriseOpen, setSurpriseOpen] = useState(false);
   const [screenFocused, setScreenFocused] = useState(true);
   const [idle, setIdle] = useState(true);
@@ -296,7 +297,7 @@ export default function HomeScreen() {
   // --- Rendu ---------------------------------------------------------------------------
 
   const heroHeight = isTV ? Math.round(height * 0.72) : Math.max(420, Math.min(Math.round(height * 0.62), 580));
-  const heroFromTrending = feed.trending.filter((t) => t.backdrop).length >= 3;
+  const noPlaylist = playlists !== null && playlists.length === 0;
 
   const topBar = (
     <View style={[styles.topBar, isTV ? styles.padTV : { paddingTop: insets.top + 8 }]}>
@@ -357,7 +358,7 @@ export default function HomeScreen() {
         {feed.hero.length > 0 ? (
           <HeroBanner
             slides={feed.hero}
-            source={heroFromTrending ? 'trending' : 'latest'}
+            source={feed.heroSource}
             isTV={isTV}
             height={heroHeight}
             paused={!idle || !screenFocused || surpriseOpen}
@@ -369,16 +370,14 @@ export default function HomeScreen() {
             onFocusHero={scrollToTop}
             takeInitialFocus={initialFocus}
           />
-        ) : feed.loading && playlists.length > 0 ? (
-          <View style={[styles.placeholder, { height: heroHeight * 0.6 }]}>
-            <ActivityIndicator size="large" color="#00D2FF" />
-            <Text style={styles.muted}>Préparation de votre accueil…</Text>
-          </View>
-        ) : (
+        ) : feed.showSkeleton && !noPlaylist ? (
+          // Premier lancement (aucun cache) : squelette à la mise en page exacte de l'accueil.
+          <HomeSkeletonLoader isTV={isTV} heroHeight={heroHeight} progress={feed.progress} />
+        ) : feed.hydrating || feed.fromCache || playlists === null ? null : (
           <View style={[styles.welcome, isTV && styles.padTV]}>
             <Text style={[styles.welcomeTitle, isTV && styles.welcomeTitleTV]}>Bonjour {profile.name} 👋</Text>
             <Text style={styles.muted}>
-              {playlists.length === 0
+              {noPlaylist
                 ? 'Ajoutez un compte Xtream Codes ou une URL M3U (ou demandez l’accès à une playlist partagée) pour remplir votre accueil.'
                 : feed.error
                   ? `Accueil indisponible : ${feed.error}`
@@ -481,11 +480,6 @@ const styles = StyleSheet.create({
   },
   profile: {
     borderRadius: 12,
-  },
-  placeholder: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
   },
   welcome: {
     padding: 16,

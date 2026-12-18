@@ -137,17 +137,27 @@ function toDiscoveryItem(playlist: Playlist, e: IndexedMedia, categoryName: stri
 /** Éléments par playlist, réutilisés tant que l'index et les verrous sont identiques. */
 const playlistItemsCache = new Map<string, { index: MediaIndex; locksSignature: string; items: DiscoveryItem[] }>();
 
-/** Films et séries de toutes les playlists du profil, catégories verrouillées exclues. */
-export async function loadDiscoveryCatalog(profileId: string): Promise<DiscoveryCatalog> {
+/** Progression du chargement : playlists prêtes (indexées ou ignorées) sur le total. */
+export type CatalogProgress = (ready: number, total: number) => void;
+
+/**
+ * Films et séries de toutes les playlists du profil, catégories verrouillées exclues.
+ * L'ordre (éléments, index) suit TOUJOURS l'ordre des playlists du profil, jamais
+ * l'ordre d'arrivée des chargements : lignes et tendances identiques d'un lancement
+ * à l'autre, quelle que soit la playlist la plus rapide.
+ */
+export async function loadDiscoveryCatalog(profileId: string, onProgress?: CatalogProgress): Promise<DiscoveryCatalog> {
   const playlists = await listPlaylists(profileId);
-  const items: DiscoveryItem[] = [];
-  const indexes = new Map<string, MediaIndex>();
+  const perPlaylist: (DiscoveryItem[] | undefined)[] = playlists.map(() => undefined);
+  const perIndex: (MediaIndex | undefined)[] = playlists.map(() => undefined);
   const categoryNames = new Map<string, string>();
   const locked = new Set<string>();
   const signatures: string[] = [];
+  let ready = 0;
+  onProgress?.(0, playlists.length);
 
   await Promise.all(
-    playlists.map(async (playlist) => {
+    playlists.map(async (playlist, position) => {
       try {
         const [overrides, live, vod, series] = await Promise.all([
           getCategoryLocks(profileId, playlist.id),
@@ -166,7 +176,7 @@ export async function loadDiscoveryCatalog(profileId: string): Promise<Discovery
         }
 
         const index = await getMediaIndex(playlist);
-        indexes.set(playlist.id, index);
+        perIndex[position] = index;
         const locksSignature = `${playlist.name}|${[...locked].filter((k) => k.startsWith(`${playlist.id}:`)).sort().join(',')}`;
         const cached = playlistItemsCache.get(playlist.id);
         let own: DiscoveryItem[];
@@ -182,12 +192,21 @@ export async function loadDiscoveryCatalog(profileId: string): Promise<Discovery
           playlistItemsCache.set(playlist.id, { index, locksSignature, items: own });
         }
         signatures.push(`${playlist.id}#${own.length}#${locksSignature}`);
-        items.push(...own);
+        perPlaylist[position] = own;
       } catch (error) {
         console.warn(`[discovery] playlist ${playlist.name} ignorée`, error);
+      } finally {
+        onProgress?.(++ready, playlists.length);
       }
     }),
   );
+
+  const items = perPlaylist.flatMap((own) => own ?? []);
+  const indexes = new Map<string, MediaIndex>();
+  playlists.forEach((p, i) => {
+    const index = perIndex[i];
+    if (index) indexes.set(p.id, index);
+  });
 
   return {
     signature: signatures.sort().join('|') + `|live:${[...locked].filter((k) => k.includes(':live:')).sort().join(',')}`,
@@ -298,38 +317,97 @@ export function matchTmdbInCatalog(catalog: DiscoveryCatalog, list: TmdbListItem
   return out;
 }
 
-/** Éléments TMDB présents dans le catalogue autorisé, dans l'ordre de la liste. */
-function matchInCatalog(catalog: DiscoveryCatalog, list: TmdbListItem[]): DiscoveryItem[] {
-  const seen = new Set<string>();
+// --- Fusion multi-playlists (dédoublonnage stable) --------------------------------------
+
+/** Identité d'une œuvre toutes playlists confondues : ID TMDB, sinon titre normalisé. */
+export function mediaIdentity(d: Pick<DiscoveryItem, 'kind' | 'title' | 'tmdbId'>): string {
+  return d.tmdbId ? `${d.kind}:tmdb:${d.tmdbId}` : `${d.kind}:t:${normalizeForMatch(d.title)}`;
+}
+
+/** Rang de chaque playlist dans l'ordre du profil (source principale = 0). */
+const playlistRanks = (catalog: Pick<DiscoveryCatalog, 'playlists'>) =>
+  new Map(catalog.playlists.map((p, i) => [p.id, i]));
+
+/** Meilleure source : HD / 4K d'abord, puis la playlist la plus haute dans l'ordre du profil. */
+function betterSource(a: DiscoveryItem, b: DiscoveryItem, ranks: Map<string, number>): DiscoveryItem {
+  if (a.hd !== b.hd) return a.hd ? a : b;
+  return (ranks.get(b.playlist.id) ?? 99) < (ranks.get(a.playlist.id) ?? 99) ? b : a;
+}
+
+/**
+ * Une seule carte par œuvre (même film dans deux playlists) : la place est celle de la
+ * première occurrence, la source retenue la meilleure (`betterSource`). Déterministe.
+ */
+export function dedupeAcrossPlaylists(catalog: Pick<DiscoveryCatalog, 'playlists'>, list: DiscoveryItem[]): DiscoveryItem[] {
+  const ranks = playlistRanks(catalog);
+  const slots = new Map<string, number>();
   const out: DiscoveryItem[] = [];
-  for (const t of list) {
-    for (const [playlistId, index] of catalog.indexes) {
-      const match = matchCredit(index, t);
-      if (!match) continue;
-      const found = catalog.byKey.get(itemKey(playlistId, match.kind, match.item.id));
-      if (found && !seen.has(found.key)) {
-        seen.add(found.key);
-        out.push(fromTmdb(found, t));
-        break;
-      }
+  for (const d of list) {
+    const id = mediaIdentity(d);
+    const slot = slots.get(id);
+    if (slot === undefined) {
+      slots.set(id, out.length);
+      out.push(d);
+    } else {
+      out[slot] = betterSource(out[slot], d, ranks);
     }
   }
   return out;
 }
 
+/**
+ * Tendances : chaque titre TMDB est cherché dans TOUTES les playlists autorisées
+ * (meilleure source retenue, playlist d'origine conservée pour la lecture), puis
+ * dédoublonné par ID TMDB / titre normalisé. L'ordre est celui de `list`.
+ */
+export function matchTrending(catalog: DiscoveryCatalog, list: TmdbListItem[]): DiscoveryItem[] {
+  if (catalog.items.length === 0 || list.length === 0) return [];
+  const ranks = playlistRanks(catalog);
+  const out: DiscoveryItem[] = [];
+  for (const t of list) {
+    let best: DiscoveryItem | undefined;
+    for (const [playlistId, index] of catalog.indexes) {
+      const match = matchCredit(index, t);
+      if (!match) continue;
+      const found = catalog.byKey.get(itemKey(playlistId, match.kind, match.item.id));
+      if (found) best = best ? betterSource(best, found, ranks) : found;
+    }
+    if (best) out.push(fromTmdb(best, t));
+  }
+  return dedupeAcrossPlaylists(catalog, out);
+}
+
+/**
+ * Tendances TMDB de la semaine (films + séries), indépendantes du catalogue : triées
+ * par popularité décroissante puis ID (ordre stable). Vide sans clé TMDB.
+ */
+export async function fetchTrendingList(): Promise<TmdbListItem[]> {
+  if (!(await hasTmdbKey())) return [];
+  const pages = await Promise.all(
+    [
+      getTmdbTrending('movie', 1),
+      getTmdbTrending('tv', 1),
+      getTmdbTrending('movie', 2),
+      getTmdbTrending('tv', 2),
+      getTmdbTrending('movie', 3),
+    ].map((p) => p.catch(() => [] as TmdbListItem[])),
+  );
+  const seen = new Set<string>();
+  return pages
+    .flat()
+    .filter((t) => {
+      const id = `${t.media_type}:${t.id}`;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    })
+    .sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0) || a.id - b.id);
+}
+
 /** Tendances TMDB de la semaine disponibles dans le catalogue (vide sans clé TMDB). */
 export async function getTrending(catalog: DiscoveryCatalog): Promise<DiscoveryItem[]> {
-  if (catalog.items.length === 0 || !(await hasTmdbKey())) return [];
-  const pages = await Promise.all([
-    getTmdbTrending('movie', 1),
-    getTmdbTrending('tv', 1),
-    getTmdbTrending('movie', 2),
-    getTmdbTrending('tv', 2),
-    getTmdbTrending('movie', 3),
-  ].map((p) => p.catch(() => [] as TmdbListItem[])));
-  // Mélange films / séries en conservant le rang de popularité.
-  const all = pages.flat().sort((a, b) => b.popularity - a.popularity);
-  return matchInCatalog(catalog, all);
+  if (catalog.items.length === 0) return [];
+  return matchTrending(catalog, await fetchTrendingList());
 }
 
 // --- Lignes de l'accueil -----------------------------------------------------------------
@@ -344,8 +422,20 @@ const currentYear = () => new Date().getFullYear();
 export function latestAdded(catalog: DiscoveryCatalog, limit = ROW_SIZE, kind?: 'vod' | 'series'): DiscoveryItem[] {
   const pool = kind ? catalog.items.filter((i) => i.kind === kind) : catalog.items;
   const dated = pool.filter((i) => i.addedAt);
-  if (dated.length > 0) return [...dated].sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0)).slice(0, limit);
-  return pool.slice(-limit).reverse();
+  if (dated.length > 0) {
+    const sorted = [...dated].sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0) || a.key.localeCompare(b.key));
+    return dedupeAcrossPlaylists(catalog, sorted).slice(0, limit);
+  }
+  // M3U : fin de chaque playlist = ajouts récents, entrelacés playlist par playlist.
+  const tails = catalog.playlists.map((p) =>
+    pool
+      .filter((i) => i.playlist.id === p.id)
+      .slice(-limit * 2)
+      .reverse(),
+  );
+  const interleaved: DiscoveryItem[] = [];
+  for (let i = 0; i < limit * 2; i++) for (const tail of tails) if (tail[i]) interleaved.push(tail[i]);
+  return dedupeAcrossPlaylists(catalog, interleaved).slice(0, limit);
 }
 
 /** Tendances TMDB d'un seul type (films OU séries), déjà croisées avec le catalogue. */
@@ -370,15 +460,14 @@ export function bestReleases(
   kind?: 'vod' | 'series',
 ): DiscoveryItem[] {
   const trending = kind ? allTrending.filter((t) => t.kind === kind) : allTrending;
+  // Départage final par clé : ordre identique quel que soit l'ordre de chargement.
   const byRatingThenYear = (a: DiscoveryItem, b: DiscoveryItem) =>
-    (b.rating ?? 0) - (a.rating ?? 0) || (b.year ?? 0) - (a.year ?? 0);
-  if (trending.length >= 6) return [...trending].sort(byRatingThenYear).slice(0, ROW_SIZE);
+    (b.rating ?? 0) - (a.rating ?? 0) || (b.year ?? 0) - (a.year ?? 0) || a.key.localeCompare(b.key);
+  if (trending.length >= 6) return dedupeAcrossPlaylists(catalog, [...trending].sort(byRatingThenYear)).slice(0, ROW_SIZE);
   const rated = catalog.items.filter((i) => i.rating && (!kind || i.kind === kind));
   const recent = rated.filter((i) => i.year && i.year >= currentYear() - 2);
   const pool = recent.length >= 10 ? recent : rated;
-  return [...trending, ...[...pool].sort(byRatingThenYear)]
-    .filter((p, i, all) => all.findIndex((q) => q.key === p.key) === i)
-    .slice(0, ROW_SIZE);
+  return dedupeAcrossPlaylists(catalog, [...trending, ...[...pool].sort(byRatingThenYear)]).slice(0, ROW_SIZE);
 }
 
 export interface ContinueItem {
@@ -507,7 +596,7 @@ export async function similarTo(
     const recs = await getTmdbRecommendations(seed.kind === 'vod' ? 'movie' : 'tv', enrichedSeed.tmdbId).catch(
       () => [] as TmdbListItem[],
     );
-    fromTmdb = matchInCatalog(catalog, recs);
+    fromTmdb = matchTrending(catalog, recs);
   }
 
   const seedMoods = new Set(enrichedSeed.moods);

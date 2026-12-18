@@ -4,11 +4,12 @@ import { useFocusEffect } from 'expo-router';
 import {
   bestReleases,
   continueWatching,
+  fetchTrendingList,
   getDetails,
-  getTrending,
   latestAdded,
   liveShortcuts,
   loadDiscoveryCatalog,
+  matchTrending,
   myList,
   pickHero,
   pickSeed,
@@ -18,12 +19,19 @@ import {
   type DiscoveryCatalog,
   type DiscoveryItem,
 } from '@/services/discovery';
+import type { TmdbListItem } from '@/services/metadata/tmdb';
 import { onSyncApplied } from '@/services/sync/syncEngine';
+import { loadHomeSnapshot, saveHomeSnapshot, type HomeRows, type HomeSnapshot } from '@/storage/homeSnapshotRepository';
 import { listHistory } from '@/storage/libraryRepository';
 import { useFavorites, useWatchLater } from '@/store/userListsStore';
 import { removeFromRecentHistory, removeFromWatchHistory } from '@/store/watchHistoryStore';
 import { getProgressMap, type ProgressMap } from '@/storage/progressRepository';
 import type { LibraryItem } from '@/types/models';
+
+/** Catalogue prêt mais TMDB muet : au-delà, l'accueil s'affiche sans attendre les tendances. */
+const TRENDING_GRACE_MS = 2500;
+/** Sauvegarde du cache instantané, une fois l'accueil stabilisé (fiches du hero comprises). */
+const SNAPSHOT_SAVE_DELAY_MS = 2000;
 
 interface Library {
   history: LibraryItem[];
@@ -34,6 +42,10 @@ interface Library {
  * Données de l'accueil « À la une ». Le catalogue (playlists, verrous) et la
  * bibliothèque (favoris, historique, progression) sont relus à chaque retour
  * sur l'écran ; les index des playlists restent en cache pour la session.
+ *
+ * Démarrage sans écran vide : le dernier accueil mémorisé (`homeSnapshot`) est
+ * affiché aussitôt, puis remplacé EN UNE SEULE FOIS par les données fraîches
+ * quand toutes les playlists sont chargées et les tendances TMDB croisées.
  */
 export function useHomeFeed(profileId: string) {
   const [catalog, setCatalog] = useState<DiscoveryCatalog | null>(null);
@@ -43,7 +55,12 @@ export function useHomeFeed(profileId: string) {
   const favorites = useFavorites();
   const watchLater = useWatchLater();
   const library = useMemo(() => ({ ...stored, favorites, watchLater }), [stored, favorites, watchLater]);
-  const [trending, setTrending] = useState<DiscoveryItem[]>([]);
+  /** Tendances TMDB brutes (`null` : en attente), croisées avec le catalogue par `useMemo`. */
+  const [tmdbTrending, setTmdbTrending] = useState<TmdbListItem[] | null>(null);
+  const [trendingTimedOut, setTrendingTimedOut] = useState(false);
+  const [progress, setProgress] = useState<{ ready: number; total: number } | null>(null);
+  /** Dernier accueil mémorisé (`undefined` : lecture en cours, `null` : aucun). */
+  const [snapshot, setSnapshot] = useState<HomeSnapshot | null | undefined>(undefined);
   const [heroDetails, setHeroDetails] = useState<Record<string, DiscoveryItem>>({});
   const [similar, setSimilar] = useState<{ seedKey: string; items: DiscoveryItem[] } | null>(null);
 
@@ -80,11 +97,28 @@ export function useHomeFeed(profileId: string) {
     [reloadLibrary],
   );
 
+  // Cache instantané : relu une fois par profil, avant tout chargement réseau.
+  useEffect(() => {
+    let active = true;
+    void loadHomeSnapshot(profileId).then((s) => active && setSnapshot(s));
+    return () => {
+      active = false;
+    };
+  }, [profileId]);
+
   useFocusEffect(
     useCallback(() => {
       let active = true;
       void reloadLibrary();
-      loadDiscoveryCatalog(profileId)
+      // Liste TMDB indépendante du catalogue (cache TMDB de 6 h) : même objet si inchangée.
+      void fetchTrendingList()
+        .catch(() => [] as TmdbListItem[])
+        .then((list) => {
+          if (!active) return;
+          const ids = (l: TmdbListItem[]) => l.map((t) => `${t.media_type}:${t.id}`).join(',');
+          setTmdbTrending((prev) => (prev && ids(prev) === ids(list) ? prev : list));
+        });
+      loadDiscoveryCatalog(profileId, (ready, total) => active && setProgress({ ready, total }))
         .then((c) => {
           if (!active) return;
           // Même contenu et mêmes verrous : on garde l'objet (pas de recalcul des lignes).
@@ -98,19 +132,24 @@ export function useHomeFeed(profileId: string) {
     }, [profileId, reloadLibrary]),
   );
 
-  // Tendances TMDB croisées avec le catalogue (cache TMDB de 6 h).
-  useEffect(() => {
-    if (!catalog) return;
-    let active = true;
-    void getTrending(catalog)
-      .catch(() => [] as DiscoveryItem[])
-      .then((t) => active && setTrending(t));
-    return () => {
-      active = false;
-    };
-  }, [catalog]);
+  // Fusion de TOUTES les playlists en un seul passage (aucun remplacement visuel successif).
+  const trending = useMemo(
+    () => (catalog && tmdbTrending ? matchTrending(catalog, tmdbTrending) : []),
+    [catalog, tmdbTrending],
+  );
 
-  const hero = useMemo(() => (catalog ? pickHero(catalog, trending) : []), [catalog, trending]);
+  // TMDB lent : passé un court délai après le catalogue, l'accueil s'affiche sans lui.
+  useEffect(() => {
+    if (!catalog || tmdbTrending || trendingTimedOut) return;
+    const timer = setTimeout(() => setTrendingTimedOut(true), TRENDING_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [catalog, tmdbTrending, trendingTimedOut]);
+
+  /** Données fraîches prêtes : catalogue chargé ET tendances connues (ou abandonnées). */
+  const fresh = catalog !== null && (catalog.items.length === 0 || tmdbTrending !== null || trendingTimedOut);
+
+  const hero = useMemo(() => (catalog && fresh ? pickHero(catalog, trending) : []), [catalog, fresh, trending]);
+  const heroSource: 'trending' | 'latest' = trending.filter((t) => t.backdrop).length >= 3 ? 'trending' : 'latest';
 
   // Fiches des slides du hero (backdrop HD, synopsis, durée, genres).
   useEffect(() => {
@@ -143,8 +182,8 @@ export function useHomeFeed(profileId: string) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalog, seed?.key]);
 
-  const rows = useMemo(() => {
-    if (!catalog) return null;
+  const freshRows = useMemo((): HomeRows | null => {
+    if (!catalog || !fresh) return null;
     return {
       continueItems: continueWatching(catalog, library.progress).filter((c) => !hiddenKeys.has(c.key)),
       live: liveShortcuts(catalog, library.favorites, library.history).filter((s) => !hiddenKeys.has(s.key)),
@@ -160,14 +199,52 @@ export function useHomeFeed(profileId: string) {
       latestMovies: latestAdded(catalog, undefined, 'vod'),
       latestSeries: latestAdded(catalog, undefined, 'series'),
     };
-  }, [catalog, library, trending, hiddenKeys]);
+  }, [catalog, fresh, library, trending, hiddenKeys]);
+
+  // Slide déjà en cache : sa version complète (backdrop HD, synopsis) en attendant la fiche, sans clignotement.
+  const freshHero = useMemo(() => {
+    const cached = new Map((snapshot?.hero ?? []).map((h) => [h.key, h]));
+    return hero.map((h) => heroDetails[h.key] ?? (cached.has(h.key) ? { ...h, ...cached.get(h.key), moods: h.moods, castKeys: h.castKeys, playlist: h.playlist } : h));
+  }, [hero, heroDetails, snapshot]);
+
+  // Cache instantané : mémorise l'accueil stabilisé (écriture ignorée s'il n'a pas changé).
+  useEffect(() => {
+    if (!freshRows) return;
+    const timer = setTimeout(
+      () => void saveHomeSnapshot(profileId, { hero: freshHero, heroSource, rows: freshRows }),
+      SNAPSHOT_SAVE_DELAY_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [profileId, freshHero, heroSource, freshRows]);
+
+  // En attendant les données fraîches : le dernier accueil mémorisé (retraits du moment appliqués).
+  const cachedRows = useMemo((): HomeRows | null => {
+    if (freshRows || !snapshot) return null;
+    const r = snapshot.rows;
+    return {
+      ...r,
+      continueItems: r.continueItems.filter((c) => !hiddenKeys.has(c.key)),
+      live: r.live.filter((s) => !hiddenKeys.has(s.key)),
+    };
+  }, [freshRows, snapshot, hiddenKeys]);
+
+  const fromCache = !freshRows && !!cachedRows;
+  const rows = freshRows ?? cachedRows;
 
   return {
     catalog,
     error,
     loading: catalog === null && !error,
+    /** Accueil affiché depuis le cache instantané (rafraîchissement en cours). */
+    fromCache,
+    /** Ni données fraîches ni cache : squelette animé. */
+    showSkeleton: !rows && !error && snapshot !== undefined,
+    /** Lecture du cache en cours (< 100 ms) : rien à afficher encore. */
+    hydrating: !rows && !error && snapshot === undefined,
+    progress,
     trending,
-    hero: hero.map((h) => heroDetails[h.key] ?? h),
+    hero: fromCache && snapshot ? snapshot.hero : freshHero,
+    heroSource: fromCache && snapshot ? snapshot.heroSource : heroSource,
     rows,
     seed,
     similar: seed && similar?.seedKey === seed.key ? similar.items : [],
