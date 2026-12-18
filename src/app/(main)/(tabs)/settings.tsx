@@ -7,6 +7,7 @@ import { TmdbKeySection } from '@/components/TmdbKeySection';
 import { AiKeySection } from '@/components/settings/AiKeySection';
 import { PlaybackSection } from '@/components/settings/PlaybackSection';
 import { SyncSection } from '@/components/settings/SyncSection';
+import { SubscriptionsCard } from '@/components/playlists/SubscriptionsCard';
 import { VpnSection } from '@/components/settings/VpnSection';
 import { useActiveProfile, useProfileActions } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
@@ -106,6 +107,8 @@ export default function SettingsScreen() {
             }
           />
         </View>
+
+        <SubscriptionsCard />
 
         <SyncSection />
 

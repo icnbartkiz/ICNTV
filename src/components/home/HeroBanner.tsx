@@ -1,10 +1,10 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { Button } from '@/components/Button';
-import { useFrozenOrder } from '@/hooks/useFrozenOrder';
+import { TrendingPlaylistChips, type PlaylistChoice } from '@/components/home/TrendingPlaylistChips';
 import type { DiscoveryItem } from '@/services/discovery';
 import { colors } from '@/theme';
 import { optimizeImageUrl } from '@/utils/imageUrl';
@@ -12,8 +12,9 @@ import { formatDuration } from '@/utils/mediaTitle';
 
 const AUTOPLAY_MS = 8000;
 /** Fondu croisé entre deux slides (natif, 60 FPS sur Android TV). */
-const CROSSFADE_MS = 420;
-const slideKey = (s: DiscoveryItem) => s.key;
+const CROSSFADE_MS = 450;
+/** Délai avant de considérer que le focus a quitté le hero (passage d'un bouton à l'autre). */
+const HERO_BLUR_MS = 80;
 
 /** Calque du fondu croisé : une slide et son opacité propre. */
 interface Layer {
@@ -41,6 +42,11 @@ interface HeroBannerProps {
    * ensuite pour ne pas voler le focus au retour d'une fiche.
    */
   takeInitialFocus?: boolean;
+  /** Sélecteur de source (coin supérieur droit), affiché dès 2 playlists. Callback stable attendu. */
+  sourceChoices?: PlaylistChoice[];
+  sourceValue?: string;
+  sourceAllValue?: string;
+  onSourceChange?: (playlistId: string) => void;
 }
 
 /**
@@ -61,9 +67,34 @@ export const HeroBanner = memo(function HeroBanner({
   onSurprise,
   onFocusHero,
   takeInitialFocus = true,
+  sourceChoices,
+  sourceValue,
+  sourceAllValue = 'all',
+  onSourceChange,
 }: HeroBannerProps) {
-  // Pendant une interaction (D-Pad, toucher) : ordre des slides figé, même si les données arrivent.
-  const slides = useFrozenOrder(incomingSlides, paused, slideKey);
+  /** Focus D-Pad sur un bouton ou une puce du hero : la slide ne change jamais sous les yeux. */
+  const [heroFocused, setHeroFocused] = useState(false);
+  const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (blurTimer.current) clearTimeout(blurTimer.current);
+    },
+    [],
+  );
+  const focusHero = () => {
+    if (blurTimer.current) clearTimeout(blurTimer.current);
+    setHeroFocused(true);
+    onFocusHero?.();
+  };
+  const blurHero = () => {
+    if (blurTimer.current) clearTimeout(blurTimer.current);
+    blurTimer.current = setTimeout(() => setHeroFocused(false), HERO_BLUR_MS);
+  };
+  const stopped = paused || heroFocused;
+
+  // Liste déjà figée en amont (`useHomeFeed`) : seul un changement de source la remplace,
+  // même quand une puce a le focus.
+  const slides = incomingSlides;
   /** Slide affichée, suivie par sa clé : elle reste à l'écran quand la liste est rafraîchie. */
   const [activeKey, setActiveKey] = useState<string | null>(null);
   // Focus initial appliqué une seule fois : dès que le bouton Lecture l'a reçu,
@@ -103,12 +134,12 @@ export const HeroBanner = memo(function HeroBanner({
     if (target) setActiveKey(target.key);
   };
 
-  // Carrousel discret : slide suivante toutes les 8 s, sauf pendant une interaction.
+  // Carrousel discret : slide suivante toutes les 8 s, sauf pendant une interaction ou un focus sur le hero.
   useEffect(() => {
-    if (paused || count < 2) return;
+    if (stopped || count < 2) return;
     const timer = setTimeout(() => setActiveKey(slides[(index + 1) % count].key), AUTOPLAY_MS);
     return () => clearTimeout(timer);
-  }, [paused, count, index, slides]);
+  }, [stopped, count, index, slides]);
 
   if (!current || !layers.top) return null;
 
@@ -131,18 +162,43 @@ export const HeroBanner = memo(function HeroBanner({
           preferred={isTV && takeInitialFocus && !initialFocusDone}
           onFocus={() => {
             if (!initialFocusDone) setInitialFocusDone(true);
-            onFocusHero?.();
+            focusHero();
           }}
+          onBlur={blurHero}
         />
-        <HeroButton label="ℹ Infos / Casting" variant="secondary" onPress={() => onInfo(current)} onFocus={onFocusHero} />
+        <HeroButton
+          label="ℹ Infos / Casting"
+          variant="secondary"
+          onPress={() => onInfo(current)}
+          onFocus={focusHero}
+          onBlur={blurHero}
+        />
         <HeroButton
           label={inList(current.key) ? '✓ Ma Liste' : '+ Ma Liste'}
           variant="secondary"
           onPress={() => onToggleList(current)}
-          onFocus={onFocusHero}
+          onFocus={focusHero}
+          onBlur={blurHero}
         />
-        <HeroButton label="🎲 Surprends-moi" variant="secondary" onPress={onSurprise} onFocus={onFocusHero} />
+        <HeroButton label="🎲 Surprends-moi" variant="secondary" onPress={onSurprise} onFocus={focusHero} onBlur={blurHero} />
       </View>
+
+      {/* Source « À la une » : coin supérieur droit, hors des calques animés (focus stable). */}
+      {sourceChoices && sourceChoices.length >= 2 && sourceValue && onSourceChange ? (
+        <View style={[styles.source, isTV && styles.sourceTV]}>
+          <TrendingPlaylistChips
+            value={sourceValue}
+            allValue={sourceAllValue}
+            choices={sourceChoices}
+            isTV={isTV}
+            onChange={onSourceChange}
+            onFocus={focusHero}
+            onBlur={blurHero}
+            label="À la une :"
+            overlay
+          />
+        </View>
+      ) : null}
 
       {count > 1 ? (
         <View style={[styles.dots, isTV && styles.dotsTV]}>
@@ -238,12 +294,14 @@ function HeroButton({
   variant = 'primary',
   preferred,
   onFocus,
+  onBlur,
 }: {
   label: string;
   onPress: () => void;
   variant?: 'primary' | 'secondary';
   preferred?: boolean;
   onFocus?: () => void;
+  onBlur?: () => void;
 }) {
   return (
     <Button
@@ -252,6 +310,7 @@ function HeroButton({
       variant={variant}
       hasTVPreferredFocus={preferred}
       onFocus={onFocus}
+      onBlur={onBlur}
       style={variant === 'secondary' ? styles.secondary : undefined}
     />
   );
@@ -337,6 +396,18 @@ const styles = StyleSheet.create({
   },
   secondary: {
     backgroundColor: 'rgba(255,255,255,0.16)',
+  },
+  source: {
+    position: 'absolute',
+    top: 10,
+    right: 16,
+    left: '35%',
+    alignItems: 'flex-end',
+  },
+  sourceTV: {
+    top: 18,
+    right: 64,
+    left: '45%',
   },
   dots: {
     position: 'absolute',

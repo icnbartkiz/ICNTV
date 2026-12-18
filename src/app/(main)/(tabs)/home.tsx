@@ -425,6 +425,10 @@ export default function HomeScreen() {
             onSurprise={openSurprise}
             onFocusHero={scrollToTop}
             takeInitialFocus={initialFocus}
+            sourceChoices={trendingChoices}
+            sourceValue={feed.heroFilter}
+            sourceAllValue={ALL_PLAYLISTS}
+            onSourceChange={feed.setHeroFilter}
           />
         ) : feed.showSkeleton && !noPlaylist ? (
           // Premier lancement (aucun cache) : squelette à la mise en page exacte de l'accueil.

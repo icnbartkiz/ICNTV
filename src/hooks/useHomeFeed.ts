@@ -67,8 +67,18 @@ export function useHomeFeed(profileId: string) {
   const [tmdbTrending, setTmdbTrending] = useState<TmdbListItem[] | null>(null);
   const [trendingTimedOut, setTrendingTimedOut] = useState(false);
   const [progress, setProgress] = useState<{ ready: number; total: number } | null>(null);
-  /** Filtre Tendances mémorisé (par profil, sur l'appareil). */
+  /** Filtres Tendances et « À la une » mémorisés (par profil, sur l'appareil). */
   const [trendingFilter, setTrendingFilterState] = useState<string>(ALL_PLAYLISTS);
+  const [heroFilter, setHeroFilterState] = useState<string>(ALL_PLAYLISTS);
+  /**
+   * Slides « À la une » figées une fois chargées : la fusion d'une playlist arrivée
+   * plus tard ne les remplace pas ; seul un changement de filtre les recalcule.
+   */
+  const [frozenHero, setFrozenHero] = useState<{
+    filter: string;
+    items: DiscoveryItem[];
+    source: 'trending' | 'latest';
+  } | null>(null);
   /** Dernier accueil mémorisé (`undefined` : lecture en cours, `null` : aucun). */
   const [snapshot, setSnapshot] = useState<HomeSnapshot | null | undefined>(undefined);
   const [heroDetails, setHeroDetails] = useState<Record<string, DiscoveryItem>>({});
@@ -111,8 +121,12 @@ export function useHomeFeed(profileId: string) {
   useEffect(() => {
     let active = true;
     void loadHomeSnapshot(profileId).then((s) => active && setSnapshot(s));
-    void AsyncStorage.getItem(storageKeys.homeTrendingPlaylist(profileId))
-      .then((v) => active && setTrendingFilterState(v || ALL_PLAYLISTS))
+    void AsyncStorage.multiGet([storageKeys.homeTrendingPlaylist(profileId), storageKeys.homeHeroPlaylist(profileId)])
+      .then(([[, trend], [, hero]]) => {
+        if (!active) return;
+        setTrendingFilterState(trend || ALL_PLAYLISTS);
+        setHeroFilterState(hero || ALL_PLAYLISTS);
+      })
       .catch(() => undefined);
     return () => {
       active = false;
@@ -165,11 +179,22 @@ export function useHomeFeed(profileId: string) {
     return catalog.playlists.filter((p) => withMedia.has(p.id));
   }, [catalog]);
   /** Filtre réellement appliqué : retour à « Toutes » si la playlist a disparu ou s'il n'en reste qu'une. */
-  const activeFilter =
-    trendingFilter === ALL_PLAYLISTS ||
-    (trendingChoices && (trendingChoices.length < 2 || !trendingChoices.some((p) => p.id === trendingFilter)))
+  const effectiveFilter = (wanted: string) =>
+    wanted === ALL_PLAYLISTS ||
+    (trendingChoices && (trendingChoices.length < 2 || !trendingChoices.some((p) => p.id === wanted)))
       ? ALL_PLAYLISTS
-      : trendingFilter;
+      : wanted;
+  const activeFilter = effectiveFilter(trendingFilter);
+  const activeHeroFilter = effectiveFilter(heroFilter);
+
+  /** Change la source de « À la une » (instantané, sans recharger le catalogue) et la mémorise. */
+  const setHeroFilter = useCallback(
+    (playlistId: string) => {
+      setHeroFilterState(playlistId);
+      void AsyncStorage.setItem(storageKeys.homeHeroPlaylist(profileId), playlistId).catch(() => undefined);
+    },
+    [profileId],
+  );
 
   /** Change le filtre Tendances (instantané, sans recharger le catalogue) et le mémorise. */
   const setTrendingFilter = useCallback(
@@ -183,8 +208,35 @@ export function useHomeFeed(profileId: string) {
   /** Données fraîches prêtes : catalogue chargé ET tendances connues (ou abandonnées). */
   const fresh = catalog !== null && (catalog.items.length === 0 || tmdbTrending !== null || trendingTimedOut);
 
-  const hero = useMemo(() => (catalog && fresh ? pickHero(catalog, trending) : []), [catalog, fresh, trending]);
-  const heroSource: 'trending' | 'latest' = trending.filter((t) => t.backdrop).length >= 3 ? 'trending' : 'latest';
+  // « À la une » : toutes les playlists (fusion dédoublonnée) ou la seule playlist choisie.
+  const computedHero = useMemo(() => {
+    if (!catalog || !fresh) return null;
+    if (activeHeroFilter === ALL_PLAYLISTS) return { items: pickHero(catalog, trending), trending };
+    const only = matchTrending(catalog, tmdbTrending ?? [], activeHeroFilter);
+    const scoped = { ...catalog, items: catalog.items.filter((i) => i.playlist.id === activeHeroFilter) };
+    return { items: pickHero(scoped, only), trending: only };
+  }, [catalog, fresh, trending, tmdbTrending, activeHeroFilter]);
+
+  // Gel des slides (ajustement pendant le rendu) : premier jeu non vide par filtre.
+  if (computedHero && computedHero.items.length > 0 && frozenHero?.filter !== activeHeroFilter) {
+    setFrozenHero({
+      filter: activeHeroFilter,
+      items: computedHero.items,
+      source: computedHero.trending.filter((t) => t.backdrop).length >= 3 ? 'trending' : 'latest',
+    });
+  }
+  const hero = useMemo(() => {
+    if (!catalog || !frozenHero || frozenHero.filter !== activeHeroFilter) return computedHero?.items ?? [];
+    // Données rafraîchies sur place ; un titre retiré du catalogue (playlist supprimée, verrou) disparaît.
+    const latest = new Map((computedHero?.items ?? []).map((h) => [h.key, h]));
+    return frozenHero.items.filter((h) => catalog.byKey.has(h.key)).map((h) => latest.get(h.key) ?? h);
+  }, [catalog, frozenHero, activeHeroFilter, computedHero]);
+  const heroSource: 'trending' | 'latest' =
+    frozenHero?.filter === activeHeroFilter
+      ? frozenHero.source
+      : (computedHero?.trending ?? trending).filter((t) => t.backdrop).length >= 3
+        ? 'trending'
+        : 'latest';
 
   // Fiches des slides du hero (backdrop HD, synopsis, durée, genres).
   useEffect(() => {
@@ -302,6 +354,9 @@ export function useHomeFeed(profileId: string) {
     trendingFilter: activeFilter,
     trendingChoices,
     setTrendingFilter,
+    /** Source de « À la une » (`ALL_PLAYLISTS` ou id de playlist). */
+    heroFilter: activeHeroFilter,
+    setHeroFilter,
     hero: fromCache && snapshot ? snapshot.hero : freshHero,
     heroSource: fromCache && snapshot ? snapshot.heroSource : heroSource,
     rows,

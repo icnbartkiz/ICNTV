@@ -5,13 +5,13 @@ import { router, useFocusEffect } from 'expo-router';
 import { Button } from '@/components/Button';
 import { Focusable } from '@/components/Focusable';
 import { Screen, TAB_EDGES } from '@/components/Screen';
+import { SubscriptionStatus } from '@/components/playlists/SubscriptionStatus';
 import { LoadingView } from '@/components/StateViews';
 import { useActiveProfile, useProfileList } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
 import { describeSharing, listPlaylists } from '@/storage/playlistRepository';
 import { colors } from '@/theme';
 import type { Playlist } from '@/types/models';
-import { describeAccount } from '@/utils/format';
 
 /** Playlists accessibles au profil actif (les siennes et celles partagées avec lui). */
 export default function PlaylistsScreen() {
@@ -23,7 +23,10 @@ export default function PlaylistsScreen() {
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      void listPlaylists(profile.id).then((p) => active && setPlaylists(p));
+      // Mêmes playlists : objets conservés (l'état des abonnements n'est pas réinterrogé).
+      void listPlaylists(profile.id).then(
+        (p) => active && setPlaylists((prev) => (prev && JSON.stringify(prev) === JSON.stringify(p) ? prev : p)),
+      );
       return () => {
         active = false;
       };
@@ -54,9 +57,9 @@ export default function PlaylistsScreen() {
           keyExtractor={(p) => p.id}
           contentContainerStyle={styles.list}
           renderItem={({ item, index }) => {
-            const account = item.type === 'xtream' && item.account ? describeAccount(item.account) : null;
             const owner = ownerName(item);
             return (
+              <View style={styles.item}>
               <Focusable
                 onPress={() => router.push({ pathname: '/playlist/[playlistId]', params: { playlistId: item.id } })}
                 hasTVPreferredFocus={isTV && index === 0}
@@ -73,9 +76,6 @@ export default function PlaylistsScreen() {
                   </Text>
                   <Text style={styles.meta} numberOfLines={1}>
                     {item.type === 'xtream' ? 'Xtream Codes' : `M3U · ${item.entryCount ?? '?'} entrées`}
-                    {account ? (
-                      <Text style={{ color: colors[account.tone] }}> · {account.label}</Text>
-                    ) : null}
                   </Text>
                   <Text style={styles.meta} numberOfLines={1}>
                     {item.sharedWith === 'all' ? '👥 ' : '🔒 '}
@@ -85,6 +85,9 @@ export default function PlaylistsScreen() {
                 </View>
                 <Text style={styles.chevron}>›</Text>
               </Focusable>
+              {/* Statut, expiration, sessions ; « Actualiser » est une cible D-Pad à part entière. */}
+              <SubscriptionStatus playlist={item} isTV={isTV} />
+              </View>
             );
           }}
         />
@@ -113,6 +116,9 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingBottom: 24,
     maxWidth: 900,
+  },
+  item: {
+    gap: 6,
   },
   row: {
     flexDirection: 'row',

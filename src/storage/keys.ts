@@ -17,6 +17,10 @@ export const storageKeys = {
   progress: (profileId: string) => `${NS}:p:${profileId}:progress`,
   /** Filtre « Tendances » de l'accueil (`all` ou id de playlist) : local, jamais synchronisé. */
   homeTrendingPlaylist: (profileId: string) => `${NS}:p:${profileId}:homeTrendingPlaylist`,
+  /** Filtre « À la une » (hero) de l'accueil (`all` ou id de playlist) : local, jamais synchronisé. */
+  homeHeroPlaylist: (profileId: string) => `${NS}:p:${profileId}:homeHeroPlaylist`,
+  /** État d'abonnement Xtream en cache (statut, expiration, sessions ; aucun identifiant). */
+  subscription: (playlistId: string) => `${NS}:subscription:${playlistId}`,
   /** Réglages de l'appareil (lecture, formats, VPN), communs à tous les profils. */
   deviceSettings: `${NS}:deviceSettings`,
   /** Synchronisation : Code Foyer, dernière synchro, empreintes de la dernière fusion. */

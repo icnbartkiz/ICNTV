@@ -17,7 +17,7 @@ import { clearMediaIndex } from '@/services/mediaIndex';
 import { deletePlaylist, describeSharing, getPlaylist } from '@/storage/playlistRepository';
 import { colors, CONTENT_KIND_LABELS } from '@/theme';
 import type { ContentKind, Playlist } from '@/types/models';
-import { describeAccount } from '@/utils/format';
+import { SubscriptionStatus } from '@/components/playlists/SubscriptionStatus';
 import { goBack } from '@/utils/navigation';
 
 export default function PlaylistCategoriesScreen() {
@@ -97,7 +97,6 @@ export default function PlaylistCategoriesScreen() {
     );
   };
 
-  const account = playlist?.type === 'xtream' && playlist.account ? describeAccount(playlist.account) : null;
 
   if (playlist === null) {
     return (
@@ -144,15 +143,10 @@ export default function PlaylistCategoriesScreen() {
       </View>
 
       {playlist ? (
-        <Text style={styles.meta}>
-          {account ? (
-            <>
-              Compte : <Text style={{ color: colors[account.tone] }}>{account.label}</Text> · Expiration :{' '}
-              {account.expiry} ·{' '}
-            </>
-          ) : null}
-          {describeSharing(playlist)}
-        </Text>
+        <>
+          {playlist.type === 'xtream' ? <SubscriptionStatus playlist={playlist} isTV={isTV} /> : null}
+          <Text style={styles.meta}>{describeSharing(playlist)}</Text>
+        </>
       ) : null}
 
       {error ? (

@@ -16,6 +16,8 @@ export interface ButtonProps {
   style?: StyleProp<ViewStyle>;
   /** Focus D-Pad / clavier reçu. */
   onFocus?: () => void;
+  /** Focus D-Pad / clavier perdu. */
+  onBlur?: () => void;
   /** Vue native (focus impératif TV : rendre le focus après une modale). */
   ref?: Ref<HostInstance>;
 }
@@ -36,6 +38,7 @@ export function Button({
   hasTVPreferredFocus,
   style,
   onFocus,
+  onBlur,
   ref,
 }: ButtonProps) {
   return (
@@ -51,6 +54,7 @@ export function Button({
       accessibilityState={{ disabled: !!disabled, busy: !!loading }}
       hasTVPreferredFocus={hasTVPreferredFocus}
       onFocus={onFocus ? () => onFocus() : undefined}
+      onBlur={onBlur ? () => onBlur() : undefined}
       accessibilityLabel={label}
       style={[styles.button, { backgroundColor: BACKGROUNDS[variant] }, style]}
     >

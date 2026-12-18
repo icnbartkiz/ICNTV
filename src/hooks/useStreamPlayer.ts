@@ -253,7 +253,13 @@ export function useStreamPlayer(
           isVodFile(url) ? VOD_START_TIMEOUT_MS : START_TIMEOUT_MS,
         );
       }
-    })().catch((error: unknown) => console.warn('[player] chargement impossible', error));
+    })().catch((error: unknown) =>
+      // Message seul, URL masquées : une URL de flux Xtream contient l'identifiant et le mot de passe.
+      console.warn(
+        '[player] chargement impossible',
+        (error instanceof Error ? error.message : String(error)).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url masquée]'),
+      ),
+    );
     // Le titre, la position de départ et les réglages ne justifient pas de recharger le flux.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [player, uri]);
