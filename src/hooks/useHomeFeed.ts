@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from 'expo-router';
 
 import {
@@ -22,11 +23,18 @@ import {
 import type { TmdbListItem } from '@/services/metadata/tmdb';
 import { onSyncApplied } from '@/services/sync/syncEngine';
 import { loadHomeSnapshot, saveHomeSnapshot, type HomeRows, type HomeSnapshot } from '@/storage/homeSnapshotRepository';
+import { storageKeys } from '@/storage/keys';
 import { listHistory } from '@/storage/libraryRepository';
 import { useFavorites, useWatchLater } from '@/store/userListsStore';
 import { removeFromRecentHistory, removeFromWatchHistory } from '@/store/watchHistoryStore';
 import { getProgressMap, type ProgressMap } from '@/storage/progressRepository';
-import type { LibraryItem } from '@/types/models';
+import type { LibraryItem, Playlist } from '@/types/models';
+
+/** Filtre de la section Tendances : toutes les playlists (fusion dédoublonnée) ou une seule. */
+export const ALL_PLAYLISTS = 'all';
+
+/** Étape du premier chargement (messages du squelette). */
+export type HomeLoadingStage = 'connect' | 'index' | 'trending';
 
 /** Catalogue prêt mais TMDB muet : au-delà, l'accueil s'affiche sans attendre les tendances. */
 const TRENDING_GRACE_MS = 2500;
@@ -59,6 +67,8 @@ export function useHomeFeed(profileId: string) {
   const [tmdbTrending, setTmdbTrending] = useState<TmdbListItem[] | null>(null);
   const [trendingTimedOut, setTrendingTimedOut] = useState(false);
   const [progress, setProgress] = useState<{ ready: number; total: number } | null>(null);
+  /** Filtre Tendances mémorisé (par profil, sur l'appareil). */
+  const [trendingFilter, setTrendingFilterState] = useState<string>(ALL_PLAYLISTS);
   /** Dernier accueil mémorisé (`undefined` : lecture en cours, `null` : aucun). */
   const [snapshot, setSnapshot] = useState<HomeSnapshot | null | undefined>(undefined);
   const [heroDetails, setHeroDetails] = useState<Record<string, DiscoveryItem>>({});
@@ -97,10 +107,13 @@ export function useHomeFeed(profileId: string) {
     [reloadLibrary],
   );
 
-  // Cache instantané : relu une fois par profil, avant tout chargement réseau.
+  // Cache instantané et filtre Tendances : relus une fois par profil, avant tout chargement réseau.
   useEffect(() => {
     let active = true;
     void loadHomeSnapshot(profileId).then((s) => active && setSnapshot(s));
+    void AsyncStorage.getItem(storageKeys.homeTrendingPlaylist(profileId))
+      .then((v) => active && setTrendingFilterState(v || ALL_PLAYLISTS))
+      .catch(() => undefined);
     return () => {
       active = false;
     };
@@ -145,6 +158,28 @@ export function useHomeFeed(profileId: string) {
     return () => clearTimeout(timer);
   }, [catalog, tmdbTrending, trendingTimedOut]);
 
+  /** Playlists proposées dans le filtre Tendances : celles qui ont des films ou des séries. */
+  const trendingChoices = useMemo((): Playlist[] | null => {
+    if (!catalog) return null;
+    const withMedia = new Set(catalog.items.map((i) => i.playlist.id));
+    return catalog.playlists.filter((p) => withMedia.has(p.id));
+  }, [catalog]);
+  /** Filtre réellement appliqué : retour à « Toutes » si la playlist a disparu ou s'il n'en reste qu'une. */
+  const activeFilter =
+    trendingFilter === ALL_PLAYLISTS ||
+    (trendingChoices && (trendingChoices.length < 2 || !trendingChoices.some((p) => p.id === trendingFilter)))
+      ? ALL_PLAYLISTS
+      : trendingFilter;
+
+  /** Change le filtre Tendances (instantané, sans recharger le catalogue) et le mémorise. */
+  const setTrendingFilter = useCallback(
+    (playlistId: string) => {
+      setTrendingFilterState(playlistId);
+      void AsyncStorage.setItem(storageKeys.homeTrendingPlaylist(profileId), playlistId).catch(() => undefined);
+    },
+    [profileId],
+  );
+
   /** Données fraîches prêtes : catalogue chargé ET tendances connues (ou abandonnées). */
   const fresh = catalog !== null && (catalog.items.length === 0 || tmdbTrending !== null || trendingTimedOut);
 
@@ -182,24 +217,42 @@ export function useHomeFeed(profileId: string) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalog, seed?.key]);
 
-  const freshRows = useMemo((): HomeRows | null => {
+  // Lignes Tendances (et leur repli « mieux notés ») : seules recalculées quand le filtre change.
+  const trendingRows = useMemo(() => {
     if (!catalog || !fresh) return null;
+    if (activeFilter === ALL_PLAYLISTS) {
+      return {
+        trendingMovies: trendingOf(trending, 'vod'),
+        trendingSeries: trendingOf(trending, 'series'),
+        topMovies: bestReleases(catalog, [], 'vod'),
+        topSeries: bestReleases(catalog, [], 'series'),
+      };
+    }
+    const only = matchTrending(catalog, tmdbTrending ?? [], activeFilter);
+    const scoped = { ...catalog, items: catalog.items.filter((i) => i.playlist.id === activeFilter) };
+    return {
+      trendingMovies: trendingOf(only, 'vod'),
+      trendingSeries: trendingOf(only, 'series'),
+      topMovies: bestReleases(scoped, [], 'vod'),
+      topSeries: bestReleases(scoped, [], 'series'),
+    };
+  }, [catalog, fresh, trending, tmdbTrending, activeFilter]);
+
+  const freshRows = useMemo((): HomeRows | null => {
+    if (!catalog || !fresh || !trendingRows) return null;
     return {
       continueItems: continueWatching(catalog, library.progress).filter((c) => !hiddenKeys.has(c.key)),
       live: liveShortcuts(catalog, library.favorites, library.history).filter((s) => !hiddenKeys.has(s.key)),
       myList: myList(catalog, library.favorites),
       // 🔖 « À regarder plus tard » : mêmes règles que Ma Liste (titres présents et autorisés).
       watchLater: myList(catalog, library.watchLater),
-      // Films et séries ne sont jamais mélangés dans une même ligne.
-      trendingMovies: trendingOf(trending, 'vod'),
-      trendingSeries: trendingOf(trending, 'series'),
-      // Sans TMDB : les mieux notés de chaque type à la place des tendances.
-      topMovies: bestReleases(catalog, [], 'vod'),
-      topSeries: bestReleases(catalog, [], 'series'),
+      // Films et séries ne sont jamais mélangés dans une même ligne ; sans TMDB,
+      // les mieux notés de chaque type remplacent les tendances.
+      ...trendingRows,
       latestMovies: latestAdded(catalog, undefined, 'vod'),
       latestSeries: latestAdded(catalog, undefined, 'series'),
     };
-  }, [catalog, fresh, library, trending, hiddenKeys]);
+  }, [catalog, fresh, library, trendingRows, hiddenKeys]);
 
   // Slide déjà en cache : sa version complète (backdrop HD, synopsis) en attendant la fiche, sans clignotement.
   const freshHero = useMemo(() => {
@@ -242,7 +295,13 @@ export function useHomeFeed(profileId: string) {
     /** Lecture du cache en cours (< 100 ms) : rien à afficher encore. */
     hydrating: !rows && !error && snapshot === undefined,
     progress,
+    /** Étape du premier chargement : connexion → indexation → tendances. */
+    stage: (catalog ? 'trending' : progress ? 'index' : 'connect') as HomeLoadingStage,
     trending,
+    /** Filtre Tendances appliqué (`ALL_PLAYLISTS` ou id de playlist) et playlists proposées (`null` : catalogue en cours). */
+    trendingFilter: activeFilter,
+    trendingChoices,
+    setTrendingFilter,
     hero: fromCache && snapshot ? snapshot.hero : freshHero,
     heroSource: fromCache && snapshot ? snapshot.heroSource : heroSource,
     rows,

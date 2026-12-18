@@ -15,6 +15,8 @@ export const storageKeys = {
   categoryLocks: (profileId: string, playlistId: string) =>
     `${NS}:p:${profileId}:locks:${playlistId}`,
   progress: (profileId: string) => `${NS}:p:${profileId}:progress`,
+  /** Filtre « Tendances » de l'accueil (`all` ou id de playlist) : local, jamais synchronisé. */
+  homeTrendingPlaylist: (profileId: string) => `${NS}:p:${profileId}:homeTrendingPlaylist`,
   /** Réglages de l'appareil (lecture, formats, VPN), communs à tous les profils. */
   deviceSettings: `${NS}:deviceSettings`,
   /** Synchronisation : Code Foyer, dernière synchro, empreintes de la dernière fusion. */

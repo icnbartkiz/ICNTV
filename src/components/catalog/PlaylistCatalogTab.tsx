@@ -74,7 +74,7 @@ export function PlaylistCatalogTab({ kind }: { kind: ContentKind }) {
           <LoadingView label="Chargement des playlists…" />
         ) : (
           // Films / Séries : rangées d'affiches fantômes, même rendu que l'accueil.
-          <HomeSkeletonLoader isTV={isTV} variant="catalog" label="Chargement de vos catalogues…" />
+          <HomeSkeletonLoader isTV={isTV} variant="catalog" stage="connect" />
         )}
       </Screen>
     );

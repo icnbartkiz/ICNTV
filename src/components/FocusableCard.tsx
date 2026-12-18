@@ -45,6 +45,8 @@ export interface FocusableCardProps {
   imageFit?: 'cover' | 'contain';
   /** Focus D-Pad reçu (auto-scroll, aperçu des métadonnées). */
   onFocus?: () => void;
+  /** Focus D-Pad perdu. */
+  onBlur?: () => void;
   /**
    * Affiche : titre sous l'image plutôt qu'en surimpression. Évite le titre en
    * double sur les jaquettes qui portent déjà le titre dans l'image.
@@ -75,7 +77,7 @@ const DATA_PROPS = [
   'imageFit',
   'titleBelow',
 ] as const satisfies readonly (keyof FocusableCardProps)[];
-const CALLBACK_PROPS = ['onPress', 'onLongPress', 'onFocus'] as const satisfies readonly (keyof FocusableCardProps)[];
+const CALLBACK_PROPS = ['onPress', 'onLongPress', 'onFocus', 'onBlur'] as const satisfies readonly (keyof FocusableCardProps)[];
 
 function sameStyle(a: StyleProp<ViewStyle>, b: StyleProp<ViewStyle>): boolean {
   if (a === b) return true;
@@ -123,6 +125,7 @@ export const FocusableCard = memo(function FocusableCard({
   progressColor,
   imageFit = 'cover',
   onFocus,
+  onBlur,
   titleBelow = false,
   ref,
 }: FocusableCardProps) {
@@ -156,7 +159,14 @@ export const FocusableCard = memo(function FocusableCard({
         if (isTV) handleFocus();
         onFocus?.();
       }}
-      onBlur={isTV ? handleBlur : undefined}
+      onBlur={
+        isTV || onBlur
+          ? () => {
+              if (isTV) handleBlur();
+              onBlur?.();
+            }
+          : undefined
+      }
       hasTVPreferredFocus={hasTVPreferredFocus}
       focusable
       accessibilityRole="button"

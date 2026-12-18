@@ -357,16 +357,19 @@ export function dedupeAcrossPlaylists(catalog: Pick<DiscoveryCatalog, 'playlists
 
 /**
  * Tendances : chaque titre TMDB est cherché dans TOUTES les playlists autorisées
+ * (ou dans la seule `onlyPlaylistId`)
  * (meilleure source retenue, playlist d'origine conservée pour la lecture), puis
  * dédoublonné par ID TMDB / titre normalisé. L'ordre est celui de `list`.
  */
-export function matchTrending(catalog: DiscoveryCatalog, list: TmdbListItem[]): DiscoveryItem[] {
+export function matchTrending(catalog: DiscoveryCatalog, list: TmdbListItem[], onlyPlaylistId?: string): DiscoveryItem[] {
   if (catalog.items.length === 0 || list.length === 0) return [];
   const ranks = playlistRanks(catalog);
   const out: DiscoveryItem[] = [];
   for (const t of list) {
     let best: DiscoveryItem | undefined;
     for (const [playlistId, index] of catalog.indexes) {
+      // Filtre « une seule playlist » : seuls ses titres (aucun rechargement du catalogue).
+      if (onlyPlaylistId && playlistId !== onlyPlaylistId) continue;
       const match = matchCredit(index, t);
       if (!match) continue;
       const found = catalog.byKey.get(itemKey(playlistId, match.kind, match.item.id));

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Animated,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,6 +17,7 @@ import { ProfileAvatar } from '@/components/ProfileAvatar';
 import { VpnBadge } from '@/components/VpnBadge';
 import { HeroBanner } from '@/components/home/HeroBanner';
 import { MediaRow, type RowCard } from '@/components/home/MediaRow';
+import { TrendingPlaylistChips } from '@/components/home/TrendingPlaylistChips';
 import { openQuickListMenu } from '@/components/media/QuickListMenu';
 import { toggleFavoriteWithToast } from '@/components/media/UserListButtons';
 import { HomeSkeletonLoader } from '@/components/ui/HomeSkeletonLoader';
@@ -23,7 +25,7 @@ import { showToast } from '@/components/ui/Toast';
 import { SurpriseModal } from '@/components/home/SurpriseModal';
 import { useActiveProfile, useProfileActions } from '@/context/ProfileContext';
 import { useDeviceType } from '@/hooks/useDeviceType';
-import { useHomeFeed } from '@/hooks/useHomeFeed';
+import { ALL_PLAYLISTS, useHomeFeed } from '@/hooks/useHomeFeed';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { useVpnStatus } from '@/hooks/useVpnStatus';
 import { setSearchMode } from '@/services/ai/aiSearchStore';
@@ -39,7 +41,20 @@ import { formatDuration } from '@/utils/mediaTitle';
 /** Reprise du carrousel du hero après 15 s sans interaction. */
 const IDLE_RESUME_MS = 15_000;
 
-type Section = { key: string; title: string; variant: 'poster' | 'landscape'; cards: RowCard[]; emptyLabel?: string };
+type Section = {
+  key: string;
+  title: string;
+  variant: 'poster' | 'landscape';
+  cards: RowCard[];
+  emptyLabel?: string;
+  /** Affichée même vide (avec `emptyLabel`) : Tendances filtrées sur une playlist sans résultat. */
+  keepEmpty?: boolean;
+};
+
+const TRENDING_ROWS = new Set(['trending-movies', 'trending-series']);
+/** Changement de filtre Tendances : fondu sortant puis entrant (≈ 400 ms au total, natif). */
+const TREND_FADE_OUT_MS = 150;
+const TREND_FADE_IN_MS = 260;
 
 /** Lignes dont les cartes se retirent : vidées, elles restent affichées (titre focusable) pendant la visite. */
 const EMPTY_LABELS: Record<string, string> = {
@@ -61,7 +76,7 @@ export default function HomeScreen() {
   const vpn = useVpnStatus();
   const feed = useHomeFeed(profile.id);
   /** Rail latéral TV ouvert : carrousel en pause, aucun vol de focus. */
-  const { catalog, library, rows, removeContinue, removeRecent, hide } = feed;
+  const { catalog, library, rows, removeContinue, removeRecent, hide, trendingFilter, setTrendingFilter } = feed;
   /** Lignes vidées par un retrait pendant cette visite (gardées pour y laisser le focus). */
   const [emptiedRows, setEmptiedRows] = useState<ReadonlySet<string>>(() => new Set());
   const onRowEmptied = useCallback((key: string) => setEmptiedRows((prev) => new Set(prev).add(key)), []);
@@ -212,6 +227,9 @@ export default function HomeScreen() {
     if (!rows) return [];
     const trendingMovies = rows.trendingMovies.length > 0;
     const trendingSeries = rows.trendingSeries.length > 0;
+    const filtered = trendingFilter !== ALL_PLAYLISTS;
+    const filteredName = filtered ? (feed.trendingChoices ?? []).find((p) => p.id === trendingFilter)?.name : undefined;
+    const suffix = filteredName ? ` · ${filteredName}` : '';
     const list: Section[] = [
       {
         key: 'continue',
@@ -268,15 +286,19 @@ export default function HomeScreen() {
       { key: 'mylist', title: '❤️ Mes favoris', variant: 'poster', cards: rows.myList.map(mediaCard) },
       {
         key: 'trending-movies',
-        title: trendingMovies ? '🔥 Tendances Films' : '⭐ Films les mieux notés',
+        title: (trendingMovies ? '🔥 Tendances Films' : '⭐ Films les mieux notés') + suffix,
         variant: 'poster',
         cards: (trendingMovies ? rows.trendingMovies : rows.topMovies).map(mediaCard),
+        keepEmpty: filtered,
+        emptyLabel: filtered ? 'Aucun film en tendance dans cette playlist.' : undefined,
       },
       {
         key: 'trending-series',
-        title: trendingSeries ? '🔥 Tendances Séries' : '⭐ Séries les mieux notées',
+        title: (trendingSeries ? '🔥 Tendances Séries' : '⭐ Séries les mieux notées') + suffix,
         variant: 'poster',
         cards: (trendingSeries ? rows.trendingSeries : rows.topSeries).map(mediaCard),
+        keepEmpty: filtered,
+        emptyLabel: filtered ? 'Aucune série en tendance dans cette playlist.' : undefined,
       },
       { key: 'latest-movies', title: '🆕 Derniers ajouts — Films', variant: 'poster', cards: rows.latestMovies.map(mediaCard) },
       { key: 'latest-series', title: '🆕 Derniers ajouts — Séries', variant: 'poster', cards: rows.latestSeries.map(mediaCard) },
@@ -290,9 +312,43 @@ export default function HomeScreen() {
       });
     }
     return list
-      .filter((s) => s.cards.length > 0 || emptiedRows.has(s.key))
+      .filter((s) => s.cards.length > 0 || s.keepEmpty || emptiedRows.has(s.key))
       .map((s) => (EMPTY_LABELS[s.key] ? { ...s, emptyLabel: EMPTY_LABELS[s.key] } : s));
-  }, [rows, feed.seed, feed.similar, mediaCard, removeContinue, removeRecent, hide, emptiedRows]);
+  }, [
+    rows,
+    feed.seed,
+    feed.similar,
+    feed.trendingChoices,
+    trendingFilter,
+    mediaCard,
+    removeContinue,
+    removeRecent,
+    hide,
+    emptiedRows,
+  ]);
+
+  // --- Filtre Tendances par playlist ---------------------------------------------------
+
+  /** Puces dès 2 playlists (liste locale tant que le catalogue charge : pas de saut de mise en page). */
+  const trendingChoices = useMemo(
+    () => (feed.trendingChoices ?? playlists ?? []).map((p) => ({ id: p.id, name: p.name })),
+    [feed.trendingChoices, playlists],
+  );
+  const firstTrendingKey = sections.find((s) => TRENDING_ROWS.has(s.key))?.key;
+  const [trendFade] = useState(() => new Animated.Value(1));
+  /** Fondu sortant, filtre appliqué (aucun rechargement du catalogue), fondu entrant. */
+  const selectTrendingPlaylist = useCallback(
+    (id: string) => {
+      Animated.timing(trendFade, { toValue: 0, duration: TREND_FADE_OUT_MS, useNativeDriver: true }).start(() => {
+        setTrendingFilter(id);
+        Animated.timing(trendFade, { toValue: 1, duration: TREND_FADE_IN_MS, useNativeDriver: true }).start();
+      });
+    },
+    [trendFade, setTrendingFilter],
+  );
+  const onChipsFocus = useCallback(() => {
+    if (firstTrendingKey) scrollToRow(firstTrendingKey);
+  }, [firstTrendingKey, scrollToRow]);
 
   // --- Rendu ---------------------------------------------------------------------------
 
@@ -372,7 +428,7 @@ export default function HomeScreen() {
           />
         ) : feed.showSkeleton && !noPlaylist ? (
           // Premier lancement (aucun cache) : squelette à la mise en page exacte de l'accueil.
-          <HomeSkeletonLoader isTV={isTV} heroHeight={heroHeight} progress={feed.progress} />
+          <HomeSkeletonLoader isTV={isTV} heroHeight={heroHeight} stage={feed.stage} progress={feed.progress} />
         ) : feed.hydrating || feed.fromCache || playlists === null ? null : (
           <View style={[styles.welcome, isTV && styles.padTV]}>
             <Text style={[styles.welcomeTitle, isTV && styles.welcomeTitleTV]}>Bonjour {profile.name} 👋</Text>
@@ -393,9 +449,8 @@ export default function HomeScreen() {
           </View>
         )}
 
-        {sections.map((s) =>
-          rowWrapper(
-            s.key,
+        {sections.map((s) => {
+          const row = (
             <MediaRow
               rowKey={s.key}
               title={s.title}
@@ -405,9 +460,28 @@ export default function HomeScreen() {
               onRowFocus={scrollToRow}
               emptyLabel={s.emptyLabel}
               onEmptied={onRowEmptied}
-            />,
-          ),
-        )}
+              // Tendances : ordre figé sous le focus pendant la fusion des playlists.
+              freezeWhileFocused={TRENDING_ROWS.has(s.key)}
+            />
+          );
+          if (!TRENDING_ROWS.has(s.key)) return rowWrapper(s.key, row);
+          return rowWrapper(
+            s.key,
+            <View style={styles.trending}>
+              {s.key === firstTrendingKey && trendingChoices.length >= 2 ? (
+                <TrendingPlaylistChips
+                  value={trendingFilter}
+                  allValue={ALL_PLAYLISTS}
+                  choices={trendingChoices}
+                  isTV={isTV}
+                  onChange={selectTrendingPlaylist}
+                  onFocus={onChipsFocus}
+                />
+              ) : null}
+              <Animated.View style={{ opacity: trendFade }}>{row}</Animated.View>
+            </View>,
+          );
+        })}
       </ScrollView>
 
       {surpriseOpen ? (
@@ -480,6 +554,9 @@ const styles = StyleSheet.create({
   },
   profile: {
     borderRadius: 12,
+  },
+  trending: {
+    gap: 6,
   },
   welcome: {
     padding: 16,

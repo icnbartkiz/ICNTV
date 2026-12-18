@@ -1,15 +1,25 @@
-import { memo, useEffect, useState } from 'react';
-import { Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { Button } from '@/components/Button';
+import { useFrozenOrder } from '@/hooks/useFrozenOrder';
 import type { DiscoveryItem } from '@/services/discovery';
 import { colors } from '@/theme';
 import { optimizeImageUrl } from '@/utils/imageUrl';
 import { formatDuration } from '@/utils/mediaTitle';
 
 const AUTOPLAY_MS = 8000;
+/** Fondu croisé entre deux slides (natif, 60 FPS sur Android TV). */
+const CROSSFADE_MS = 420;
+const slideKey = (s: DiscoveryItem) => s.key;
+
+/** Calque du fondu croisé : une slide et son opacité propre. */
+interface Layer {
+  slide: DiscoveryItem;
+  opacity: Animated.Value;
+}
 const BRAND_BG = '#0B0F19';
 
 interface HeroBannerProps {
@@ -39,7 +49,7 @@ interface HeroBannerProps {
  * redessine pas (callbacks stables fournis par l'écran).
  */
 export const HeroBanner = memo(function HeroBanner({
-  slides,
+  slides: incomingSlides,
   source,
   isTV,
   height,
@@ -52,95 +62,66 @@ export const HeroBanner = memo(function HeroBanner({
   onFocusHero,
   takeInitialFocus = true,
 }: HeroBannerProps) {
-  const [index, setIndex] = useState(0);
+  // Pendant une interaction (D-Pad, toucher) : ordre des slides figé, même si les données arrivent.
+  const slides = useFrozenOrder(incomingSlides, paused, slideKey);
+  /** Slide affichée, suivie par sa clé : elle reste à l'écran quand la liste est rafraîchie. */
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   // Focus initial appliqué une seule fois : dès que le bouton Lecture l'a reçu,
   // `hasTVPreferredFocus` repasse à false et ne revient jamais (changement de
   // slide, nouveau rendu, retour sur l'écran).
   const [initialFocusDone, setInitialFocusDone] = useState(false);
-  const [fade] = useState(() => new Animated.Value(1));
   const count = slides.length;
-  const current = count > 0 ? slides[index % count] : null;
+  const found = slides.findIndex((s) => s.key === activeKey);
+  const index = found >= 0 ? found : 0;
+  const current = count > 0 ? slides[index] : null;
+
+  // Fondu croisé : la nouvelle slide (calque du dessus, opacité 0 → 1) recouvre
+  // l'ancienne, qui reste visible dessous : jamais d'écran noir ni d'image qui saute.
+  const [layers, setLayers] = useState<{ top: Layer | null; under: Layer | null }>(() => ({
+    top: current ? { slide: current, opacity: new Animated.Value(1) } : null,
+    under: null,
+  }));
+  if (current && layers.top?.slide.key !== current.key) {
+    setLayers({ under: layers.top, top: { slide: current, opacity: new Animated.Value(layers.top ? 0 : 1) } });
+  } else if (current && layers.top && layers.top.slide !== current) {
+    // Même slide, données enrichies (backdrop HD, synopsis) : mise à jour sur place.
+    setLayers({ ...layers, top: { ...layers.top, slide: current } });
+  }
+
+  useEffect(() => {
+    const { top, under } = layers;
+    if (!top || !under) return;
+    const animation = Animated.timing(top.opacity, { toValue: 1, duration: CROSSFADE_MS, useNativeDriver: true });
+    animation.start(({ finished }) => {
+      if (finished) setLayers((l) => (l.top?.slide.key === top.slide.key ? { ...l, under: null } : l));
+    });
+    return () => animation.stop();
+  }, [layers]);
 
   const goTo = (next: number) => {
-    Animated.timing(fade, { toValue: 0, duration: 260, useNativeDriver: true }).start(() => {
-      setIndex(next);
-      Animated.timing(fade, { toValue: 1, duration: 420, useNativeDriver: true }).start();
-    });
+    const target = slides[next];
+    if (target) setActiveKey(target.key);
   };
 
   // Carrousel discret : slide suivante toutes les 8 s, sauf pendant une interaction.
   useEffect(() => {
     if (paused || count < 2) return;
-    const timer = setTimeout(() => goTo((index + 1) % count), AUTOPLAY_MS);
+    const timer = setTimeout(() => setActiveKey(slides[(index + 1) % count].key), AUTOPLAY_MS);
     return () => clearTimeout(timer);
-    // goTo ne dépend que de valeurs stables (Animated.Value).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paused, count, index]);
+  }, [paused, count, index, slides]);
 
-  if (!current) return null;
+  if (!current || !layers.top) return null;
 
-  const meta = [
-    current.year ? String(current.year) : null,
-    current.rating ? `★ ${current.rating.toFixed(1)}` : null,
-    formatDuration(current.durationMin),
-    current.kind === 'series' ? 'Série' : 'Film',
-    current.hd ? 'HD' : null,
-  ].filter(Boolean);
-  const label =
-    source === 'trending' ? `🔥 TENDANCE N°${(index % count) + 1}` : '✨ NOUVEAUTÉ DANS VOTRE CATALOGUE';
-  const image = current.backdrop ? optimizeImageUrl(current.backdrop, 'backdrop') : optimizeImageUrl(current.poster, 'poster');
+  /** Libellé propre à chaque calque (l'ancienne slide garde le sien pendant le fondu). */
+  const labelOf = (s: DiscoveryItem) =>
+    source === 'trending'
+      ? `🔥 TENDANCE N°${Math.max(1, slides.findIndex((x) => x.key === s.key) + 1)}`
+      : '✨ NOUVEAUTÉ DANS VOTRE CATALOGUE';
 
   return (
     <View style={[styles.root, { height }]}>
-      <Animated.View style={[StyleSheet.absoluteFill, { opacity: fade }]}>
-        {image ? (
-          <Image
-            source={image}
-            style={StyleSheet.absoluteFill}
-            contentFit="cover"
-            contentPosition="top"
-            transition={Platform.isTV ? 0 : 300}
-            cachePolicy="memory-disk"
-            // Affiche seule (pas de backdrop) : floutée en fond.
-            blurRadius={current.backdrop ? 0 : 24}
-          />
-        ) : null}
-        {/* Dégradé cinéma : se fond dans le fond de l'app en bas et à gauche. */}
-        <LinearGradient
-          colors={['rgba(11,15,25,0.15)', 'rgba(11,15,25,0.55)', BRAND_BG]}
-          locations={[0, 0.6, 1]}
-          style={StyleSheet.absoluteFill}
-        />
-        <LinearGradient
-          colors={['rgba(11,15,25,0.92)', 'rgba(11,15,25,0.55)', 'transparent']}
-          locations={[0, 0.45, 0.8]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={StyleSheet.absoluteFill}
-        />
-
-        <View style={[styles.content, isTV && styles.contentTV]}>
-          <Text style={styles.label}>{label}</Text>
-          <Text style={[styles.title, isTV && styles.titleTV]} numberOfLines={2}>
-            {current.title}
-          </Text>
-          {meta.length > 0 ? <Text style={styles.meta}>{meta.join('  ·  ')}</Text> : null}
-          {current.genres.length > 0 ? (
-            <View style={styles.genres}>
-              {current.genres.slice(0, 4).map((g) => (
-                <Text key={g} style={styles.genre}>
-                  {g}
-                </Text>
-              ))}
-            </View>
-          ) : null}
-          {current.overview ? (
-            <Text style={[styles.overview, isTV && styles.overviewTV]} numberOfLines={isTV ? 3 : 3}>
-              {current.overview}
-            </Text>
-          ) : null}
-        </View>
-      </Animated.View>
+      {layers.under ? <HeroSlide layer={layers.under} label={labelOf(layers.under.slide)} isTV={isTV} /> : null}
+      <HeroSlide layer={layers.top} label={labelOf(layers.top.slide)} isTV={isTV} />
 
       {/* Actions hors de l'animation : le focus D-Pad reste stable pendant le carrousel. */}
       <View style={[styles.actions, isTV && styles.actionsTV]}>
@@ -172,12 +153,82 @@ export const HeroBanner = memo(function HeroBanner({
               onPress={() => goTo(i)}
               hitSlop={8}
               accessibilityLabel={`Afficher ${s.title}`}
-              style={[styles.dot, i === index % count && styles.dotActive]}
+              style={[styles.dot, i === index && styles.dotActive]}
             />
           ))}
         </View>
       ) : null}
     </View>
+  );
+});
+
+/** Visuel d'une slide (image, dégradés, textes). Mémoïsé : seul le calque qui change est redessiné. */
+const HeroSlide = memo(function HeroSlide({ layer, label, isTV }: { layer: Layer; label: string; isTV: boolean }) {
+  const { slide: current, opacity } = layer;
+  const meta = useMemo(
+    () =>
+      [
+        current.year ? String(current.year) : null,
+        current.rating ? `★ ${current.rating.toFixed(1)}` : null,
+        formatDuration(current.durationMin),
+        current.kind === 'series' ? 'Série' : 'Film',
+        current.hd ? 'HD' : null,
+      ].filter(Boolean),
+    [current],
+  );
+  const image = current.backdrop ? optimizeImageUrl(current.backdrop, 'backdrop') : optimizeImageUrl(current.poster, 'poster');
+
+  return (
+    <Animated.View style={[StyleSheet.absoluteFill, { opacity }]}>
+      {image ? (
+        <Image
+          source={image}
+          style={StyleSheet.absoluteFill}
+          contentFit="cover"
+          contentPosition="top"
+          // Le fondu croisé est fait par le calque : aucune transition d'image en plus.
+          transition={0}
+          cachePolicy="memory-disk"
+          // Affiche seule (pas de backdrop) : floutée en fond.
+          blurRadius={current.backdrop ? 0 : 24}
+        />
+      ) : null}
+      {/* Dégradé cinéma : se fond dans le fond de l'app en bas et à gauche. */}
+      <LinearGradient
+        colors={['rgba(11,15,25,0.15)', 'rgba(11,15,25,0.55)', BRAND_BG]}
+        locations={[0, 0.6, 1]}
+        style={StyleSheet.absoluteFill}
+      />
+      <LinearGradient
+        colors={['rgba(11,15,25,0.92)', 'rgba(11,15,25,0.55)', 'transparent']}
+        locations={[0, 0.45, 0.8]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 0 }}
+        style={StyleSheet.absoluteFill}
+      />
+
+      <View style={[styles.content, isTV && styles.contentTV]}>
+        <Text style={styles.label}>{label}</Text>
+        <Text style={[styles.title, isTV && styles.titleTV]} numberOfLines={2}>
+          {current.title}
+        </Text>
+        {meta.length > 0 ? <Text style={styles.meta}>{meta.join('  ·  ')}</Text> : null}
+        {current.genres.length > 0 ? (
+          <View style={styles.genres}>
+            {current.genres.slice(0, 4).map((g) => (
+              <Text key={g} style={styles.genre}>
+                {g}
+              </Text>
+            ))}
+          </View>
+        ) : null}
+        {current.overview ? (
+          <Text style={[styles.overview, isTV && styles.overviewTV]} numberOfLines={3}>
+            {current.overview}
+          </Text>
+        ) : null}
+      </View>
+    </Animated.View>
   );
 });
 

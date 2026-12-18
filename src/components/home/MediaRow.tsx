@@ -5,6 +5,7 @@ import { Focusable } from '@/components/Focusable';
 import { FocusableCard } from '@/components/FocusableCard';
 import { requestFocus } from '@/components/player/tvFocus';
 import { openActionMenu, type MenuAction } from '@/components/ui/ActionMenu';
+import { useFrozenOrder } from '@/hooks/useFrozenOrder';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { colors } from '@/theme';
 import { LIST_PERFORMANCE } from '@/utils/listPerformance';
@@ -50,6 +51,11 @@ interface MediaRowProps {
   emptyLabel?: string;
   /** Le dernier élément vient d'être retiré. Identité stable attendue. */
   onEmptied?: (rowKey: string) => void;
+  /**
+   * Ordre figé tant que le focus est dans la ligne (données encore en cours de
+   * fusion) : aucune carte ne saute sous le focus D-Pad.
+   */
+  freezeWhileFocused?: boolean;
 }
 
 const SIZES = {
@@ -62,13 +68,33 @@ const META_DELAY_MS = 600;
 /** Tentatives de focus après un retrait (la liste est redessinée entre-temps). */
 const FOCUS_RETRY_MS = [0, 120, 320];
 const IS_TV = Platform.isTV;
+/** Délai avant de considérer que le focus a quitté la ligne (passage d'une carte à l'autre). */
+const ROW_BLUR_MS = 80;
+const cardKey = (c: RowCard) => c.key;
 
 /**
  * Ligne horizontale façon Netflix. Sur TV : la carte focalisée est centrée
  * horizontalement, zoomée avec halo (FocusableCard) et ses métadonnées
  * s'affichent sous le titre de la ligne.
  */
-export const MediaRow = memo(function MediaRow({ rowKey, title, cards, variant, isTV, onRowFocus, emptyLabel, onEmptied }: MediaRowProps) {
+export const MediaRow = memo(function MediaRow({
+  rowKey,
+  title,
+  cards: incoming,
+  variant,
+  isTV,
+  onRowFocus,
+  emptyLabel,
+  onEmptied,
+  freezeWhileFocused = false,
+}: MediaRowProps) {
+  /** Focus D-Pad (ou toucher) dans la ligne ; le délai absorbe le passage d'une carte à l'autre. */
+  const [rowFocused, setRowFocused] = useState(false);
+  const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (blurTimer.current) clearTimeout(blurTimer.current);
+  }, []);
+  const cards = useFrozenOrder(incoming, freezeWhileFocused && rowFocused, cardKey);
   const listRef = useRef<FlatList<RowCard>>(null);
   /** Vues des cartes (focus impératif) et du titre de ligne vide. */
   const cardRefs = useRef(new Map<string, HostInstance>());
@@ -150,9 +176,16 @@ export const MediaRow = memo(function MediaRow({ rowKey, title, cards, variant, 
   }
 
   const onCardFocus = (index: number, key: string) => {
+    if (blurTimer.current) clearTimeout(blurTimer.current);
+    if (freezeWhileFocused) setRowFocused(true);
     setFocusedKey(key);
     onRowFocus?.(rowKey);
     if (isTV) listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true });
+  };
+
+  const onCardBlur = () => {
+    if (blurTimer.current) clearTimeout(blurTimer.current);
+    blurTimer.current = setTimeout(() => setRowFocused(false), ROW_BLUR_MS);
   };
 
   const previewMeta = focused
@@ -203,6 +236,7 @@ export const MediaRow = memo(function MediaRow({ rowKey, title, cards, variant, 
             onPress={item.onPress}
             onLongPress={item.onLongPress || item.onRemove ? () => longPress(item.key) : undefined}
             onFocus={() => onCardFocus(index, item.key)}
+            onBlur={freezeWhileFocused ? onCardBlur : undefined}
             style={{ width: size.w, height: size.h }}
           />
           {/* Mobile : petit ✕ discret en haut à droite (TV : appui long sur OK). */}
